@@ -26,6 +26,11 @@ includes the underlying upstream commit when known.
   the macOS app.
 - Close a pane without a delay of two seconds while such a program runs in it.
 
+### Terminal inspector
+
+- Release the inspector's OpenGL resources before its window is destroyed. Some
+  drivers refused that afterwards, which ended debug builds.
+
 ### Installer
 
 - Install GhostWin with `ghostwin-x64-<version>-setup.exe`. It installs for

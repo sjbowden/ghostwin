@@ -115,7 +115,11 @@ pub fn present(self: *Inspector) void {
 }
 
 pub fn close(self: *Inspector) void {
-    _ = w32.DestroyWindow(self.hwnd);
+    const hwnd = self.hwnd;
+    // Some drivers refuse to bind a context to a window that is being
+    // destroyed (Intel: ERROR_INVALID_HANDLE), so clean up while it is whole.
+    self.deinit();
+    _ = w32.DestroyWindow(hwnd);
 }
 
 pub fn queueRender(self: *Inspector) void {
@@ -175,7 +179,7 @@ fn render(self: *Inspector) !void {
     if (w32.SwapBuffers(self.dc) == 0) return error.Win32Error;
 }
 
-fn destroyed(self: *Inspector) void {
+fn deinit(self: *Inspector) void {
     _ = w32.SetWindowLongPtrW(self.hwnd, w32.GWLP_USERDATA, 0);
     _ = w32.KillTimer(self.hwnd, frame_timer);
     self.surface.inspector = null;
@@ -203,8 +207,13 @@ fn wndProc(hwnd: w32.HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isi
     if (data == 0) return w32.DefWindowProcW(hwnd, msg, wp, lp);
     const self: *Inspector = @ptrFromInt(@as(usize, @bitCast(data)));
     switch (msg) {
+        w32.WM_CLOSE => {
+            self.close();
+            return 0;
+        },
+        // Windows destroys an owned window with its owner, without WM_CLOSE.
         w32.WM_DESTROY => {
-            self.destroyed();
+            self.deinit();
             return 0;
         },
         w32.WM_ERASEBKGND => return 1,
