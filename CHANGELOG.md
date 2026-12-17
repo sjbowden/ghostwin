@@ -6,6 +6,13 @@ includes the underlying upstream commit when known.
 
 ## Unreleased
 
+### File links
+
+- Open folders and passive documents from Windows paths, WSL paths and `file:`
+  links, such as those of `ls --hyperlink`. The file is opened and its real
+  location and type are checked first. Programs, scripts, shortcuts, Windows
+  links and junctions, and files on other machines stay blocked.
+
 ### Screen readers
 
 - Let screen readers read the terminal. Each pane gives its visible text, caret

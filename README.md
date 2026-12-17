@@ -286,8 +286,11 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - The installer and the portable ZIP are not code-signed; signing and winget and
   Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
-  confirmation. Untrusted paths and `file:` URLs are blocked until Windows has
-  safe canonical-file classification. GhostWin-generated text/HTML exports still open.
+  confirmation. Paths and `file:` links open a folder in Explorer, or a text,
+  image, PDF or macro-free Office file in its usual application. Linux paths
+  resolve in the default WSL distro. Programs, scripts, shortcuts, Windows links
+  and junctions, and files on other machines never open. Quote a path that
+  contains spaces. GhostWin-generated text/HTML exports still open.
 - Program-requested window resizing (CSI 8 t) is disabled by default; enable
   `vt-window-resize-allowed` to allow it for a normal single-tab, unsplit window.
   Zero dimensions are preserved and oversized requests are clamped to the monitor.

@@ -25,6 +25,7 @@ test {
     _ = @import("win32/TabOverview.zig");
     _ = @import("win32/Clipboard.zig");
     _ = @import("win32/ClipboardMime.zig");
+    _ = @import("win32/LocalFile.zig");
     _ = @import("win32/UntrustedUrl.zig");
     _ = @import("win32/Updater.zig");
     _ = @import("win32/Accessibility.zig");

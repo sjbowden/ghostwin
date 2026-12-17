@@ -68,18 +68,6 @@ Status: planned. The tab overview shows a searchable list of titles.
 - Add live thumbnails to the title list. Verify previews after tab reorder,
   detach and closure, including at different monitor DPIs.
 
-## Restricted file links
-
-Status: security design required.
-
-- Design confirmed local-document opening through an explicit viewer before
-  considering broader path or `file:` URL support.
-- Validate the final target, including shortcuts, reparse points, device and
-  network paths, alternate data streams, and replacement races.
-- Keep arbitrary shell dispatch blocked; extension checks alone are not a
-  safe file classification policy.
-- Add adversarial regression coverage before relaxing the current policy.
-
 ## Platform constraints
 
 - `secure_input`: do not add a normal-window toggle that promises macOS-style

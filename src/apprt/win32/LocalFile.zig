@@ -1,0 +1,342 @@
+//! Opens folders and passive documents that terminal output names.
+//!
+//! The text is untrusted. Nothing is opened by name alone: the target is
+//! opened first, its canonical path is checked, and the handle is held so it
+//! cannot be replaced before the shell gets it. Programs, scripts, shortcuts
+//! and files on other machines are never opened.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const global = @import("../../global.zig");
+const hostname = @import("../../os/hostname.zig");
+const windows = @import("../../os/windows.zig");
+const kernel32 = windows.exp.kernel32;
+const kitty_windows = @import("../../terminal/kitty/windows.zig");
+const UntrustedUrl = @import("UntrustedUrl.zig");
+const w32 = @import("win32.zig");
+const L = std.unicode.utf8ToUtf16LeStringLiteral;
+
+const log = std.log.scoped(.win32_local_file);
+
+pub const Target = union(enum) {
+    /// A drive path or a path in WSL's own share, with backslashes.
+    windows: []const u8,
+    /// An absolute Linux path, for `wslpath` to translate.
+    wsl: []const u8,
+};
+
+/// Types that are only ever displayed. Nothing that can carry a script, a
+/// macro or a link to a program belongs here, whatever usually opens it.
+const document_extensions = [_][]const u8{
+    "txt",  "log", "md",  "csv", "tsv",  "json", "yaml", "yml",  "toml",
+    "pdf",  "png", "jpg", "gif", "jpeg", "bmp",  "webp", "docx", "xlsx",
+    "pptx",
+};
+
+/// Open `text` if it names a local target, on its own thread because WSL and
+/// the shell can be slow. False when it names none, such as a web address.
+pub fn open(text: []const u8) bool {
+    const alloc = std.heap.smp_allocator;
+    var arena: std.heap.ArenaAllocator = .init(alloc);
+    defer arena.deinit();
+    if ((parse(arena.allocator(), text) catch return false) == null) return false;
+
+    const owned = alloc.dupe(u8, text) catch return true;
+    const thread = std.Thread.spawn(.{}, run, .{owned}) catch |err| {
+        log.warn("cannot open a local file: {}", .{err});
+        alloc.free(owned);
+        return true;
+    };
+    thread.detach();
+    return true;
+}
+
+fn run(text: []const u8) void {
+    defer std.heap.smp_allocator.free(text);
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
+    openNow(arena.allocator(), text) catch |err| log.warn("did not open a local file: {}", .{err});
+}
+
+fn openNow(arena: Allocator, text: []const u8) !void {
+    const path = switch (try parse(arena, text) orelse return) {
+        .windows => |path| path,
+        .wsl => |path| try wslToWindows(arena, path),
+    };
+    const file = try verify(arena, path);
+    defer _ = kernel32.CloseHandle(file.handle);
+
+    const com = w32.CoInitializeEx(null, w32.COINIT_APARTMENTTHREADED) >= 0;
+    defer if (com) w32.CoUninitialize();
+    const verb = if (file.is_dir) L("explore") else L("open");
+    if (w32.ShellExecuteW(null, verb, file.path, null, null, w32.SW_SHOW) <= 32) return error.ShellExecuteFailed;
+}
+
+/// `wslpath` also follows Linux links, so the result is the real location.
+fn wslToWindows(arena: Allocator, path: []const u8) ![]const u8 {
+    var dir: [260:0]u16 = undefined;
+    const len = GetSystemDirectoryW(&dir, dir.len);
+    if (len == 0 or len >= dir.len) return error.NoSystemDirectory;
+    const exe = try std.mem.concat(arena, u8, &.{ try std.unicode.utf16LeToUtf8Alloc(arena, dir[0..len]), "\\wsl.exe" });
+    // shortcut: uses the default distro, read the pane's `-d` when someone needs a second one
+    const result = try std.process.run(arena, global.io(), .{
+        .argv = &.{ exe, "-e", "wslpath", "-w", "--", path },
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+    });
+    if (result.term != .exited or result.term.exited != 0) return error.WslPathFailed;
+    const target = try parse(arena, std.mem.trimEnd(u8, result.stdout, "\r\n")) orelse return error.UnsafeTarget;
+    return if (target == .windows) target.windows else error.UnsafeTarget;
+}
+
+/// The local target that `text` names, or null. Looks at no file.
+pub fn parse(arena: Allocator, text: []const u8) Allocator.Error!?Target {
+    var path = text;
+    if (std.ascii.startsWithIgnoreCase(text, "file:")) {
+        const uri = std.Uri.parse(text) catch return null;
+        if (uri.user != null or uri.password != null or uri.port != null or
+            uri.query != null or uri.fragment != null) return null;
+        path = try uri.path.toRawMaybeAlloc(arena);
+        if (uri.host) |component| {
+            var buf: [std.Io.net.HostName.max_len]u8 = undefined;
+            const host = component.toRaw(&buf) catch return null;
+            if (std.ascii.eqlIgnoreCase(host, "wsl.localhost") or std.ascii.eqlIgnoreCase(host, "wsl$")) {
+                path = try std.mem.concat(arena, u8, &.{ "\\\\", host, path });
+            } else if (host.len > 0 and !(hostname.isLocal(host) catch false)) return null;
+        }
+        if (path.len >= 4 and path[0] == '/' and path[2] == ':') path = path[1..];
+    }
+
+    if (path.len == 0) return null;
+    const view = std.unicode.Utf8View.init(path) catch return null;
+    var iter = view.iterator();
+    while (iter.nextCodepoint()) |cp| if (UntrustedUrl.isInvisible(cp)) return null;
+
+    if (path[0] == '/') {
+        if (std.mem.startsWith(u8, path, "//") or std.mem.findAny(u8, path, "\"\\") != null) return null;
+        return .{ .wsl = path };
+    }
+
+    const result = try arena.dupe(u8, path);
+    std.mem.replaceScalar(u8, result, '/', '\\');
+    const root = rootLen(result) orelse return null;
+    if (result[1] == ':') {
+        kitty_windows.checkPath(result) catch return null;
+    } else for (result[0..root]) |*c| {
+        c.* = std.ascii.toLower(c.*);
+    }
+    // A ':' here names an alternate stream of the file.
+    if (std.mem.findAny(u8, result[root..], ":*?\"<>|") != null) return null;
+    var parts = std.mem.splitScalar(u8, result[root..], '\\');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return null;
+    return .{ .windows = result };
+}
+
+/// The length of `C:\` or `\\wsl.localhost\`, or null for any other root.
+fn rootLen(path: []const u8) ?usize {
+    if (kitty_windows.isDriveAbsolute(path)) return 3;
+    for ([_][]const u8{ "\\\\wsl.localhost\\", "\\\\wsl$\\" }) |share| {
+        if (std.ascii.startsWithIgnoreCase(path, share) and
+            path.len > share.len and path[share.len] != '\\') return share.len;
+    }
+    return null;
+}
+
+/// Whether a canonical file path has a type that is only ever displayed.
+fn isDocument(path: []const u8) bool {
+    const name = path[if (std.mem.findScalarLast(u8, path, '\\')) |i| i + 1 else 0..];
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return false;
+    for (document_extensions) |ext| if (std.ascii.eqlIgnoreCase(name[dot + 1 ..], ext)) return true;
+    return false;
+}
+
+const Verified = struct {
+    /// Open without delete sharing, so the file cannot be replaced.
+    handle: windows.HANDLE,
+    path: [:0]const u16,
+    is_dir: bool,
+};
+
+/// Open `path`, as `parse` returns it, and check what it really is.
+fn verify(arena: Allocator, path: []const u8) !Verified {
+    const root = rootLen(path) orelse return error.UnsafeTarget;
+    var end = root;
+    if (path[1] == ':') {
+        const drive = [_:0]u16{ path[0], ':', '\\' };
+        switch (GetDriveTypeW(&drive)) {
+            DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_RAMDISK => {},
+            else => return error.UnsafeTarget,
+        }
+    } else {
+        // The distro is the share's name, not a file in it.
+        end = (std.mem.findScalarPos(u8, path, root, '\\') orelse path.len - 1) + 1;
+    }
+
+    // Following a link can contact another machine, so refuse them first.
+    while (end < path.len) : (end += 1) {
+        end = std.mem.findScalarPos(u8, path, end, '\\') orelse path.len;
+        if (path[end - 1] == '\\') continue;
+        var data: WIN32_FIND_DATAW = undefined;
+        const find = FindFirstFileW(try std.unicode.utf8ToUtf16LeAllocZ(arena, path[0..end]), &data);
+        if (find == windows.INVALID_HANDLE_VALUE) return error.FileNotFound;
+        _ = FindClose(find);
+        if (data.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 and
+            data.reparse_tag & NAME_SURROGATE != 0) return error.UnsafeTarget;
+    }
+
+    const handle = kernel32.CreateFileW(
+        try std.unicode.utf8ToUtf16LeAllocZ(arena, path),
+        windows.GENERIC_READ,
+        windows.FILE_SHARE_READ | FILE_SHARE_WRITE,
+        null,
+        windows.OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        null,
+    );
+    if (handle == windows.INVALID_HANDLE_VALUE) return error.CannotOpen;
+    errdefer _ = kernel32.CloseHandle(handle);
+
+    var info: FILE_BASIC_INFO = undefined;
+    if (GetFileInformationByHandleEx(handle, 0, &info, @sizeOf(FILE_BASIC_INFO)) == 0) return error.CannotOpen;
+    const is_dir = info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+
+    var wide: [32768]u16 = undefined;
+    const len = kernel32.GetFinalPathNameByHandleW(handle, &wide, wide.len, 0);
+    if (len == 0 or len >= wide.len) return error.CannotOpen;
+    const full = try std.unicode.utf16LeToUtf8Alloc(arena, wide[0..len]);
+    const final = if (std.mem.cutPrefix(u8, full, "\\\\?\\UNC\\")) |rest|
+        try std.mem.concat(arena, u8, &.{ "\\\\", rest })
+    else
+        std.mem.cutPrefix(u8, full, "\\\\?\\") orelse return error.UnsafeTarget;
+
+    const target = try parse(arena, final) orelse return error.UnsafeTarget;
+    if (target != .windows) return error.UnsafeTarget;
+    // The shell treats a folder named `x.{CLSID}` as that shell object.
+    const safe = if (is_dir) std.mem.find(u8, final, ".{") == null else isDocument(final);
+    if (!safe) return error.UnsafeTarget;
+    return .{
+        .handle = handle,
+        .path = try std.unicode.utf8ToUtf16LeAllocZ(arena, target.windows),
+        .is_dir = is_dir,
+    };
+}
+
+const DRIVE_REMOVABLE = 2;
+const DRIVE_FIXED = 3;
+const DRIVE_RAMDISK = 6;
+const FILE_SHARE_WRITE = 0x2;
+const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+const FILE_ATTRIBUTE_DIRECTORY = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+/// The reparse tag bit of symlinks and junctions. Cloud files lack it.
+const NAME_SURROGATE = 0x20000000;
+
+const FILE_BASIC_INFO = extern struct { times: [4]i64, attributes: u32 };
+const WIN32_FIND_DATAW = extern struct {
+    attributes: u32,
+    times: [6]u32,
+    size: [2]u32,
+    reparse_tag: u32,
+    reserved: u32,
+    name: [260]u16,
+    short_name: [14]u16,
+};
+
+extern "kernel32" fn GetSystemDirectoryW([*]u16, u32) callconv(.winapi) u32;
+extern "kernel32" fn GetDriveTypeW([*:0]const u16) callconv(.winapi) u32;
+extern "kernel32" fn FindFirstFileW([*:0]const u16, *WIN32_FIND_DATAW) callconv(.winapi) windows.HANDLE;
+extern "kernel32" fn FindClose(windows.HANDLE) callconv(.winapi) i32;
+extern "kernel32" fn GetFileInformationByHandleEx(windows.HANDLE, i32, *anyopaque, u32) callconv(.winapi) i32;
+
+fn expectTarget(expected: ?Target, text: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualDeep(expected, try parse(arena.allocator(), text));
+}
+
+test "local file link names a drive path" {
+    try expectTarget(.{ .windows = "C:\\a b\\c.txt" }, "C:\\a b\\c.txt");
+    try expectTarget(.{ .windows = "c:\\a\\c.txt" }, "c:/a/c.txt");
+    try expectTarget(.{ .windows = "C:\\a b\\c.txt" }, "file:///C:/a%20b/c.txt");
+    try expectTarget(.{ .windows = "C:\\a" }, "FILE://localhost/C:/a");
+}
+
+test "local file link names a WSL path" {
+    try expectTarget(.{ .wsl = "/home/me/a b" }, "/home/me/a b");
+    try expectTarget(.{ .wsl = "/home/me/a b" }, "file:///home/me/a%20b");
+    try expectTarget(.{ .windows = "\\\\wsl.localhost\\Ubuntu\\home" }, "\\\\wsl.localhost\\Ubuntu\\home");
+    try expectTarget(.{ .windows = "\\\\wsl$\\Ubuntu\\home" }, "\\\\WSL$\\Ubuntu\\home");
+    try expectTarget(.{ .windows = "\\\\wsl.localhost\\Ubuntu\\home" }, "file://wsl.localhost/Ubuntu/home");
+}
+
+test "local file link refuses other machines, devices, streams and malformed text" {
+    for ([_][]const u8{
+        "",                      "a.txt",                   "..\\a.txt",                    "C:a.txt",
+        "\\\\server\\s\\a.txt",  "//server/s/a.txt",        "\\/server/s/a.txt",            "/\\server\\s\\a.txt",
+        "file://server/s/a.txt", "file:////server/s/a.txt", "file:///%5C%5Cserver/s/a.txt", "file://u@localhost/C:/a",
+        "\\\\?\\C:\\a.txt",      "\\\\.\\C:\\a.txt",        "\\??\\C:\\a.txt",              "\\\\wsl.localhost.evil\\s\\a",
+        "\\\\wsl.localhost",     "\\\\wsl.localhost\\",     "\\\\wsl.localhost\\..\\s\\a",  "C:\\a\\..\\b.txt",
+        "C:\\a.txt:run.exe",     "C:\\a.txt::$DATA",        "file:///C:/a.txt%3Arun.exe",   "C:\\a*.txt",
+        "C:\\a?.txt",            "C:\\a\"b.txt",            "C:\\a\nb",                     "C:\\a\x00b",
+        "file:///C:/a%00.txt",   "file:///C:/a%0A.txt",     "C:\\a\xff",                    "file:///C:/a%FF",
+        "C:\\a\u{202E}txt.exe",  "/home/a\"b",              "/home/a\\b",                   "/home/a\nb",
+        "file:///C:/a?x",        "file:///C:/a#x",          "https://example.com/a.txt",    "C:\\NUL",
+    }) |text| {
+        errdefer std.debug.print("accepted: {s}\n", .{text});
+        try expectTarget(null, text);
+    }
+}
+
+test "local file link opens documents but nothing that can run" {
+    for ([_][]const u8{ "C:\\a.txt", "C:\\a.PDF", "C:\\x.exe\\a.png", "\\\\wsl.localhost\\U\\a.md" }) |path| {
+        try std.testing.expect(isDocument(path));
+    }
+    for ([_][]const u8{
+        "C:\\a.exe",    "C:\\a.txt.cmd", "C:\\a.lnk", "C:\\a.url", "C:\\a.py",   "C:\\a.js",   "C:\\a.ps1", "C:\\a.docm",
+        "C:\\a.doc",    "C:\\a.html",    "C:\\a.svg", "C:\\a",     "C:\\a.txt.", "C:\\a.txt ", "C:\\a.hta", "C:\\a.msi",
+        "C:\\x.txt\\a", "C:\\a.scf",
+    }) |path| {
+        errdefer std.debug.print("accepted: {s}\n", .{path});
+        try std.testing.expect(!isDocument(path));
+    }
+}
+
+test "local file link checks the real file" {
+    const testing = std.testing;
+    const io = testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "folder", .default_dir);
+    for ([_][]const u8{ "a.txt", "a.cmd", "folder/b.txt" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
+    }
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const junction = try std.mem.concat(arena, u8, &.{ root, "\\junction" });
+    const made = try std.process.run(arena, io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", junction, try std.mem.concat(arena, u8, &.{ root, "\\folder" }) } });
+    try testing.expect(made.term == .exited and made.term.exited == 0);
+
+    for ([_]struct { []const u8, anyerror!bool }{
+        .{ "folder", true },
+        .{ "folder\\", true },
+        .{ "a.txt", false },
+        .{ "folder\\b.txt", false },
+        .{ "a.cmd", error.UnsafeTarget },
+        .{ "junction", error.UnsafeTarget },
+        .{ "junction\\b.txt", error.UnsafeTarget },
+        .{ "missing.txt", error.FileNotFound },
+        // Windows drops the trailing dot, so this is the script.
+        .{ "a.cmd.", error.UnsafeTarget },
+    }) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case[0]});
+        const path = try std.mem.concat(arena, u8, &.{ root, "\\", case[0] });
+        if (case[1]) |is_dir| {
+            const file = try verify(arena, path);
+            defer _ = kernel32.CloseHandle(file.handle);
+            try testing.expectEqual(is_dir, file.is_dir);
+            if (!is_dir) try testing.expect(std.meta.isError(tmp.dir.deleteFile(io, case[0])));
+        } else |err| try testing.expectError(err, verify(arena, path));
+    }
+}

@@ -24,6 +24,7 @@ const Updater = @import("Updater.zig");
 const Inspector = @import("Inspector.zig");
 const SplitTree = @import("../../datastruct/split_tree.zig").SplitTree;
 const w32 = @import("win32.zig");
+const LocalFile = @import("LocalFile.zig");
 const UntrustedUrl = @import("UntrustedUrl.zig");
 
 const OpenUrlRequest = struct {
@@ -2766,6 +2767,10 @@ fn releaseQueuedDropsWithNative(hwnd: w32.HWND, comptime native: type) void {
 /// std.process.Child which can hit unreachable on Windows, so we use
 /// ShellExecuteW directly.
 fn openUrlNow(value: apprt.action.OpenUrl) void {
+    switch (value.kind) {
+        .unknown, .osc8 => if (LocalFile.open(value.url)) return,
+        .text, .html => {},
+    }
     const decision = UntrustedUrl.decide(value);
     if (decision == .deny) {
         log.warn("blocked unsafe terminal URL", .{});

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const oni = @import("oniguruma");
 
 /// Default URL/path regex. This is used to detect URLs and file paths in
@@ -113,7 +114,22 @@ const bare_relative_path_branch =
     path_chars ++ "+" ++
     no_trailing_path_punctuation;
 
-pub const regex =
+const windows_path_root =
+    \\(?:[A-Za-z]:[\\\/]|\\\\wsl(?:\.localhost|\$)\\)
+;
+
+// Windows paths. Only a quoted path can contain spaces, and the quotes make
+// that clear for a Linux path as well.
+const windows_path_branch =
+    "(?<=\")(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^\":*?<>|\\r\\n]+(?=\")" ++
+    "|(?<=')(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^':*?<>|\\r\\n]+(?=')" ++
+    "|(?<!\\w)" ++ windows_path_root ++ "[^\\s\"'`:*?<>|]+(?<![,.;!)\\]}])";
+
+const windows_regex = windows_path_branch ++ "|" ++ base_regex;
+
+pub const regex = if (builtin.target.os.tag == .windows) windows_regex else base_regex;
+
+const base_regex =
     scheme_url_branch ++
     "|" ++
     rooted_or_relative_path_branch ++
@@ -584,4 +600,29 @@ test "url regex" {
             return error.TestUnexpectedResult;
         } else |_| {}
     }
+}
+
+test "windows path regex" {
+    const testing = std.testing;
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(windows_regex, .{}, oni.Encoding.utf8, oni.Syntax.default, null);
+    defer re.deinit();
+
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "see C:\\Misc\\Sorted\\a.txt, ok", "C:\\Misc\\Sorted\\a.txt" },
+        .{ "(C:/Misc/a.txt)", "C:/Misc/a.txt" },
+        .{ "at \\\\wsl.localhost\\Ubuntu\\tmp\\x.", "\\\\wsl.localhost\\Ubuntu\\tmp\\x" },
+        .{ "at \\\\wsl$\\Ubuntu\\tmp", "\\\\wsl$\\Ubuntu\\tmp" },
+        .{ "open \"C:\\a b\\c d.txt\" now", "C:\\a b\\c d.txt" },
+        .{ "open '/home/a b/c d' now", "/home/a b/c d" },
+        .{ "https://example.com/a", "https://example.com/a" },
+        .{ "file:///C:/a", "file:///C:/a" },
+        .{ "/home/me/a.txt", "/home/me/a.txt" },
+    }) |case| {
+        errdefer std.debug.print("input: {s}\n", .{case[0]});
+        var reg = try re.search(case[0], .{});
+        defer reg.deinit();
+        try testing.expectEqualStrings(case[1], case[0][@intCast(reg.starts()[0])..@intCast(reg.ends()[0])]);
+    }
+    try testing.expectError(error.Mismatch, re.search("\\\\server\\share\\a.txt", .{}));
 }
