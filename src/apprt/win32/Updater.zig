@@ -571,7 +571,7 @@ fn isLater(version: []const u8, than: []const u8) bool {
 }
 
 /// A string value of a key under HKEY_CURRENT_USER.
-fn registryString(alloc: Allocator, key: [:0]const u16, name: [:0]const u16) ?[]const u8 {
+pub fn registryString(alloc: Allocator, key: [:0]const u16, name: [:0]const u16) ?[]const u8 {
     var buf: [1024]u16 = undefined;
     var size: windows.DWORD = @sizeOf(@TypeOf(buf));
     const RRF_RT_REG_SZ = 0x2;

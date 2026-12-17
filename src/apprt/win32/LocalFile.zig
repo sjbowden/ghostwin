@@ -12,6 +12,7 @@ const windows = @import("../../os/windows.zig");
 const kernel32 = windows.exp.kernel32;
 const kitty_windows = @import("../../terminal/kitty/windows.zig");
 const UntrustedUrl = @import("UntrustedUrl.zig");
+const Updater = @import("Updater.zig");
 const w32 = @import("win32.zig");
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
@@ -24,13 +25,20 @@ pub const Target = union(enum) {
     wsl: []const u8,
 };
 
-/// Types that are only ever displayed. Nothing that can carry a script, a
-/// macro or a link to a program belongs here, whatever usually opens it.
-const document_extensions = [_][]const u8{
-    "txt",  "log", "md",  "csv", "tsv",  "json", "yaml", "yml",  "toml",
-    "pdf",  "png", "jpg", "gif", "jpeg", "bmp",  "webp", "docx", "xlsx",
-    "pptx",
+/// How a file opens, by its type. Every other type is refused.
+const Opening = enum {
+    /// Only ever displayed, whatever application opens it.
+    direct,
+    /// Its application can run formulas or fetch content that the file names.
+    confirm,
 };
+const document_types = std.StaticStringMapWithEql(Opening, std.ascii.eqlIgnoreCase).initComptime(.{
+    .{ "txt", .direct },   .{ "log", .direct },   .{ "md", .direct },    .{ "json", .direct },
+    .{ "yaml", .direct },  .{ "yml", .direct },   .{ "toml", .direct },  .{ "png", .direct },
+    .{ "jpg", .direct },   .{ "jpeg", .direct },  .{ "gif", .direct },   .{ "bmp", .direct },
+    .{ "webp", .direct },  .{ "pdf", .confirm },  .{ "csv", .confirm },  .{ "tsv", .confirm },
+    .{ "docx", .confirm }, .{ "xlsx", .confirm }, .{ "pptx", .confirm },
+});
 
 /// Open `text` if it names a local target, on its own thread because WSL and
 /// the shell can be slow. False when it names none, such as a web address.
@@ -41,7 +49,7 @@ pub fn open(text: []const u8) bool {
     if ((parse(arena.allocator(), text) catch return false) == null) return false;
 
     const owned = alloc.dupe(u8, text) catch return true;
-    const thread = std.Thread.spawn(.{}, run, .{owned}) catch |err| {
+    const thread = std.Thread.spawn(.{}, run, .{ owned, global.environ() }) catch |err| {
         log.warn("cannot open a local file: {}", .{err});
         alloc.free(owned);
         return true;
@@ -50,20 +58,35 @@ pub fn open(text: []const u8) bool {
     return true;
 }
 
-fn run(text: []const u8) void {
-    defer std.heap.smp_allocator.free(text);
-    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+fn run(text: []const u8, environ: std.process.Environ) void {
+    const alloc = std.heap.smp_allocator;
+    defer alloc.free(text);
+    var arena: std.heap.ArenaAllocator = .init(alloc);
     defer arena.deinit();
-    openNow(arena.allocator(), text) catch |err| log.warn("did not open a local file: {}", .{err});
+    // Its own instance: the app does not wait for this thread when it exits,
+    // so the global one can be gone while WSL still starts.
+    var threaded: std.Io.Threaded = .init(alloc, .{ .environ = environ });
+    defer threaded.deinit();
+    openNow(arena.allocator(), threaded.io(), text) catch |err| log.warn("did not open a local file: {}", .{err});
 }
 
-fn openNow(arena: Allocator, text: []const u8) !void {
+fn openNow(arena: Allocator, io: std.Io, text: []const u8) !void {
     const path = switch (try parse(arena, text) orelse return) {
         .windows => |path| path,
-        .wsl => |path| try wslToWindows(arena, path),
+        .wsl => |path| try wslToWindows(arena, io, path),
     };
     const file = try verify(arena, path);
     defer _ = kernel32.CloseHandle(file.handle);
+
+    if (file.opening == .confirm) {
+        const prompt = try std.mem.concat(arena, u8, &.{
+            "Open this file in its usual application?\n" ++
+                "It can contain formulas or fetch content from elsewhere. Continue only if you trust it.\n\n",
+            try std.unicode.utf16LeToUtf8Alloc(arena, file.path),
+        });
+        const flags = w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2 | MB_SETFOREGROUND;
+        if (w32.MessageBoxW(null, try std.unicode.utf8ToUtf16LeAllocZ(arena, prompt), L("Open file?"), flags) != w32.IDOK) return;
+    }
 
     const com = w32.CoInitializeEx(null, w32.COINIT_APARTMENTTHREADED) >= 0;
     defer if (com) w32.CoUninitialize();
@@ -72,13 +95,13 @@ fn openNow(arena: Allocator, text: []const u8) !void {
 }
 
 /// `wslpath` also follows Linux links, so the result is the real location.
-fn wslToWindows(arena: Allocator, path: []const u8) ![]const u8 {
+fn wslToWindows(arena: Allocator, io: std.Io, path: []const u8) ![]const u8 {
     var dir: [260:0]u16 = undefined;
     const len = GetSystemDirectoryW(&dir, dir.len);
     if (len == 0 or len >= dir.len) return error.NoSystemDirectory;
     const exe = try std.mem.concat(arena, u8, &.{ try std.unicode.utf16LeToUtf8Alloc(arena, dir[0..len]), "\\wsl.exe" });
     // shortcut: uses the default distro, read the pane's `-d` when someone needs a second one
-    const result = try std.process.run(arena, global.io(), .{
+    const result = try std.process.run(arena, io, .{
         .argv = &.{ exe, "-e", "wslpath", "-w", "--", path },
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),
@@ -142,12 +165,11 @@ fn rootLen(path: []const u8) ?usize {
     return null;
 }
 
-/// Whether a canonical file path has a type that is only ever displayed.
-fn isDocument(path: []const u8) bool {
+/// How a file with this canonical path opens, or null for a refused type.
+fn documentOpening(path: []const u8) ?Opening {
     const name = path[if (std.mem.findScalarLast(u8, path, '\\')) |i| i + 1 else 0..];
-    const dot = std.mem.findScalarLast(u8, name, '.') orelse return false;
-    for (document_extensions) |ext| if (std.ascii.eqlIgnoreCase(name[dot + 1 ..], ext)) return true;
-    return false;
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return null;
+    return document_types.get(name[dot + 1 ..]);
 }
 
 const Verified = struct {
@@ -155,7 +177,26 @@ const Verified = struct {
     handle: windows.HANDLE,
     path: [:0]const u16,
     is_dir: bool,
+    opening: Opening,
 };
+
+/// Whether `name` is an installed WSL distro. For any other name Windows can
+/// look for `\\wsl$` on the network.
+fn isDistro(arena: Allocator, name: []const u8) !bool {
+    const lxss = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss";
+    var key: w32.HKEY = undefined;
+    if (w32.RegOpenKeyExW(w32.HKEY_CURRENT_USER, L(lxss), 0, w32.KEY_READ, &key) != w32.ERROR_SUCCESS) return false;
+    defer _ = w32.RegCloseKey(key);
+    var index: u32 = 0;
+    while (true) : (index += 1) {
+        var id: [256:0]u16 = undefined;
+        var len: u32 = id.len;
+        if (RegEnumKeyExW(key, index, &id, &len, null, null, null, null) != w32.ERROR_SUCCESS) return false;
+        const path = try std.mem.concat(arena, u8, &.{ lxss ++ "\\", try std.unicode.utf16LeToUtf8Alloc(arena, id[0..len]) });
+        const distro = Updater.registryString(arena, try std.unicode.utf8ToUtf16LeAllocZ(arena, path), L("DistributionName")) orelse continue;
+        if (std.ascii.eqlIgnoreCase(distro, name)) return true;
+    }
+}
 
 /// Open `path`, as `parse` returns it, and check what it really is.
 fn verify(arena: Allocator, path: []const u8) !Verified {
@@ -169,7 +210,9 @@ fn verify(arena: Allocator, path: []const u8) !Verified {
         }
     } else {
         // The distro is the share's name, not a file in it.
-        end = (std.mem.findScalarPos(u8, path, root, '\\') orelse path.len - 1) + 1;
+        const share_end = std.mem.findScalarPos(u8, path, root, '\\') orelse path.len;
+        if (!try isDistro(arena, path[root..share_end])) return error.UnsafeTarget;
+        end = @min(share_end + 1, path.len);
     }
 
     // Following a link can contact another machine, so refuse them first.
@@ -212,15 +255,19 @@ fn verify(arena: Allocator, path: []const u8) !Verified {
     const target = try parse(arena, final) orelse return error.UnsafeTarget;
     if (target != .windows) return error.UnsafeTarget;
     // The shell treats a folder named `x.{CLSID}` as that shell object.
-    const safe = if (is_dir) std.mem.find(u8, final, ".{") == null else isDocument(final);
-    if (!safe) return error.UnsafeTarget;
+    if (is_dir and std.mem.find(u8, final, ".{") != null) return error.UnsafeTarget;
+    const opening: Opening = if (is_dir) .direct else documentOpening(final) orelse return error.UnsafeTarget;
+    // Without the separator the shell could take a folder `x` for `x.exe`.
+    const separator = if (is_dir and !std.mem.endsWith(u8, final, "\\")) "\\" else "";
     return .{
         .handle = handle,
-        .path = try std.unicode.utf8ToUtf16LeAllocZ(arena, target.windows),
+        .path = try std.unicode.utf8ToUtf16LeAllocZ(arena, try std.mem.concat(arena, u8, &.{ target.windows, separator })),
         .is_dir = is_dir,
+        .opening = opening,
     };
 }
 
+const MB_SETFOREGROUND = 0x00010000;
 const DRIVE_REMOVABLE = 2;
 const DRIVE_FIXED = 3;
 const DRIVE_RAMDISK = 6;
@@ -242,6 +289,7 @@ const WIN32_FIND_DATAW = extern struct {
     short_name: [14]u16,
 };
 
+extern "advapi32" fn RegEnumKeyExW(w32.HKEY, u32, [*]u16, *u32, ?*u32, ?[*]u16, ?*u32, ?*anyopaque) callconv(.winapi) u32;
 extern "kernel32" fn GetSystemDirectoryW([*]u16, u32) callconv(.winapi) u32;
 extern "kernel32" fn GetDriveTypeW([*:0]const u16) callconv(.winapi) u32;
 extern "kernel32" fn FindFirstFileW([*:0]const u16, *WIN32_FIND_DATAW) callconv(.winapi) windows.HANDLE;
@@ -288,8 +336,11 @@ test "local file link refuses other machines, devices, streams and malformed tex
 }
 
 test "local file link opens documents but nothing that can run" {
-    for ([_][]const u8{ "C:\\a.txt", "C:\\a.PDF", "C:\\x.exe\\a.png", "\\\\wsl.localhost\\U\\a.md" }) |path| {
-        try std.testing.expect(isDocument(path));
+    for ([_][]const u8{ "C:\\a.txt", "C:\\a.PNG", "C:\\x.exe\\a.png", "\\\\wsl.localhost\\U\\a.md" }) |path| {
+        try std.testing.expectEqual(Opening.direct, documentOpening(path));
+    }
+    for ([_][]const u8{ "C:\\a.PDF", "C:\\a.csv", "C:\\a.txt.docx", "C:\\a.xlsx" }) |path| {
+        try std.testing.expectEqual(Opening.confirm, documentOpening(path));
     }
     for ([_][]const u8{
         "C:\\a.exe",    "C:\\a.txt.cmd", "C:\\a.lnk", "C:\\a.url", "C:\\a.py",   "C:\\a.js",   "C:\\a.ps1", "C:\\a.docm",
@@ -297,7 +348,7 @@ test "local file link opens documents but nothing that can run" {
         "C:\\x.txt\\a", "C:\\a.scf",
     }) |path| {
         errdefer std.debug.print("accepted: {s}\n", .{path});
-        try std.testing.expect(!isDocument(path));
+        try std.testing.expectEqual(null, documentOpening(path));
     }
 }
 
@@ -336,7 +387,16 @@ test "local file link checks the real file" {
             const file = try verify(arena, path);
             defer _ = kernel32.CloseHandle(file.handle);
             try testing.expectEqual(is_dir, file.is_dir);
+            try testing.expectEqual(is_dir, file.path[file.path.len - 1] == '\\');
             if (!is_dir) try testing.expect(std.meta.isError(tmp.dir.deleteFile(io, case[0])));
         } else |err| try testing.expectError(err, verify(arena, path));
+    }
+}
+
+test "local file link asks no network for an unknown WSL distro" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "\\\\wsl$\\no such distro\\a.txt", "\\\\wsl.localhost\\no such distro" }) |path| {
+        try std.testing.expectError(error.UnsafeTarget, verify(arena.allocator(), path));
     }
 }

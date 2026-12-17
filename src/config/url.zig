@@ -118,12 +118,14 @@ const windows_path_root =
     \\(?:[A-Za-z]:[\\\/]|\\\\wsl(?:\.localhost|\$)\\)
 ;
 
-// Windows paths. Only a quoted path can contain spaces, and the quotes make
-// that clear for a Linux path as well.
+// Absolute paths, of Windows or of WSL. Only a quoted path can contain spaces:
+// words that follow a path must not become part of it.
 const windows_path_branch =
     "(?<=\")(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^\":*?<>|\\r\\n]+(?=\")" ++
     "|(?<=')(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^':*?<>|\\r\\n]+(?=')" ++
-    "|(?<!\\w)" ++ windows_path_root ++ "[^\\s\"'`:*?<>|]+(?<![,.;!)\\]}])";
+    "|(?<!\\w)" ++ windows_path_root ++ windows_path_tail ++
+    "|(?<![\\w~\\/.])\\/(?!\\/)" ++ windows_path_tail;
+const windows_path_tail = "[^\\s\"'`:*?<>|]+(?<![,.;!)\\]}])";
 
 const windows_regex = windows_path_branch ++ "|" ++ base_regex;
 
@@ -141,7 +143,7 @@ test "url regex" {
 
     try oni.testing.ensureInit();
     var re = try oni.Regex.init(
-        regex,
+        base_regex,
         .{},
         oni.Encoding.utf8,
         oni.Syntax.default,
@@ -618,6 +620,12 @@ test "windows path regex" {
         .{ "https://example.com/a", "https://example.com/a" },
         .{ "file:///C:/a", "file:///C:/a" },
         .{ "/home/me/a.txt", "/home/me/a.txt" },
+        .{ "see /home/me/src for details", "/home/me/src" },
+        .{ "see /home/me/a.txt and b.txt", "/home/me/a.txt" },
+        .{ "/home/me/a.c:12: error", "/home/me/a.c" },
+        .{ "in ./src/a.zig now", "./src/a.zig" },
+        .{ "in ~/src/a.zig now", "~/src/a.zig" },
+        .{ "in src/a.zig now", "src/a.zig" },
     }) |case| {
         errdefer std.debug.print("input: {s}\n", .{case[0]});
         var reg = try re.search(case[0], .{});

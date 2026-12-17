@@ -286,8 +286,9 @@ PowerShell prompt injection, and hidden-window visibility. See the
 - The installer and the portable ZIP are not code-signed; signing and winget and
   Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
-  confirmation. Paths and `file:` links open a folder in Explorer, or a text,
-  image, PDF or macro-free Office file in its usual application. Linux paths
+  confirmation. Paths and `file:` links open a folder in Explorer, or a text
+  or image file in its usual application. PDF, CSV and Office files (`.docx`,
+  `.xlsx`, `.pptx`) ask first, as they can fetch other content. Linux paths
   resolve in the default WSL distro. Programs, scripts, shortcuts, Windows links
   and junctions, and files on other machines never open. Quote a path that
   contains spaces. GhostWin-generated text/HTML exports still open.
