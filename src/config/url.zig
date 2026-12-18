@@ -124,8 +124,20 @@ const windows_path_branch =
     "(?<=\")(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^\":*?<>|\\r\\n]+(?=\")" ++
     "|(?<=')(?:" ++ windows_path_root ++ "|\\/(?!\\/))[^':*?<>|\\r\\n]+(?=')" ++
     "|(?<!\\w)" ++ windows_path_root ++ windows_path_tail ++
-    "|(?<![\\w~\\/.])\\/(?!\\/)" ++ windows_path_tail;
-const windows_path_tail = "[^\\s\"'`:*?<>|]+(?<![,.;!)\\]}])";
+    "|" ++ linux_dotted_path_branch ++
+    "|" ++ linux_path_root ++ windows_path_tail;
+
+// A Linux path to a file may have spaces in its folders, as `base_regex`
+// allows; other Linux paths stop at whitespace. Neither takes a `:line` suffix.
+const linux_path_root = "(?<![\\w~\\/.])\\/(?!\\/)";
+const linux_name_chars =
+    \\[\w\-.~?#@!$&*+;=%]
+;
+const linux_dotted_path_branch = linux_path_root ++
+    "(?:" ++ linux_name_chars ++ "+(?:(?<![;!?]) (?!\\w+:\\/\\/)(?!\\.{0,2}\\/)(?!~\\/)" ++ linux_name_chars ++ "+)*\\/)*" ++
+    linux_name_chars ++ "*\\." ++ linux_name_chars ++ "+(?!" ++ linux_name_chars ++ "|\\/)" ++ no_trailing_path_punctuation;
+// A `(` is part of a name, except before a line number such as `a.c(12,5):`.
+const windows_path_tail = "(?:[^\\s\"'`:*?<>|(]|\\((?!\\d+(?:,\\d+)*\\)(?:[:\\s]|$)))+(?<![,.;!)\\]}])";
 
 const windows_regex = windows_path_branch ++ "|" ++ base_regex;
 
@@ -139,11 +151,17 @@ const base_regex =
     bare_relative_path_branch;
 
 test "url regex" {
+    // Windows adds its own paths in front, so check that it keeps these too.
+    try expectUrlCases(base_regex, false);
+    try expectUrlCases(windows_regex, true);
+}
+
+fn expectUrlCases(pattern: []const u8, windows: bool) !void {
     const testing = std.testing;
 
     try oni.testing.ensureInit();
     var re = try oni.Regex.init(
-        base_regex,
+        pattern,
         .{},
         oni.Encoding.utf8,
         oni.Syntax.default,
@@ -157,6 +175,8 @@ test "url regex" {
         input: []const u8,
         expect: []const u8,
         num_matches: usize = 1,
+        /// Where Windows matches differently: an undotted Linux path stops at a space.
+        windows_expect: ?[]const u8 = null,
     }{
         .{
             .input = "hello https://example.com world",
@@ -489,6 +509,7 @@ test "url regex" {
         .{
             .input = "/tmp/foo bar,baz",
             .expect = "/tmp/foo bar",
+            .windows_expect = "/tmp/foo",
         },
         // trailing colon should not be part of the path
         .{
@@ -570,7 +591,8 @@ test "url regex" {
         defer reg.deinit();
         try testing.expectEqual(@as(usize, case.num_matches), reg.count());
         const match = case.input[@intCast(reg.starts()[0])..@intCast(reg.ends()[0])];
-        try testing.expectEqualStrings(case.expect, match);
+        errdefer std.debug.print("input: {s}\n", .{case.input});
+        try testing.expectEqualStrings(if (windows) case.windows_expect orelse case.expect else case.expect, match);
     }
 
     const no_match_cases = [_][]const u8{
@@ -597,6 +619,7 @@ test "url regex" {
     };
     for (no_match_cases) |input| {
         var result = re.search(input, .{});
+        errdefer std.debug.print("input: {s}\n", .{input});
         if (result) |*reg| {
             reg.deinit();
             return error.TestUnexpectedResult;
@@ -622,10 +645,16 @@ test "windows path regex" {
         .{ "/home/me/a.txt", "/home/me/a.txt" },
         .{ "see /home/me/src for details", "/home/me/src" },
         .{ "see /home/me/a.txt and b.txt", "/home/me/a.txt" },
+        .{ "at /tmp/test folder/file.txt now", "/tmp/test folder/file.txt" },
+        .{ "dir /s", "/s" },
         .{ "/home/me/a.c:12: error", "/home/me/a.c" },
         .{ "in ./src/a.zig now", "./src/a.zig" },
         .{ "in ~/src/a.zig now", "~/src/a.zig" },
         .{ "in src/a.zig now", "src/a.zig" },
+        .{ "C:\\src\\a.c(12,5): error C2065", "C:\\src\\a.c" },
+        .{ "C:\\src\\a.c(12): warning", "C:\\src\\a.c" },
+        .{ "see C:\\x\\copy(2).txt now", "C:\\x\\copy(2).txt" },
+        .{ "see C:\\x\\a(b)c\\d.txt", "C:\\x\\a(b)c\\d.txt" },
     }) |case| {
         errdefer std.debug.print("input: {s}\n", .{case[0]});
         var reg = try re.search(case[0], .{});

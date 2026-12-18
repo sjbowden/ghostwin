@@ -287,8 +287,9 @@ PowerShell prompt injection, and hidden-window visibility. See the
   Scoop listings are planned
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
   confirmation. Paths and `file:` links open a folder in Explorer, or a text
-  or image file in its usual application. PDF, CSV and Office files (`.docx`,
-  `.xlsx`, `.pptx`) ask first, as they can fetch other content. Linux paths
+  or image file in its usual application. Markdown, PDF, CSV and Office files
+  (`.docx`, `.xlsx`, `.pptx`) ask first, as they can fetch other content, and so
+  does a folder that holds shortcuts or a `desktop.ini`. Linux paths
   resolve in the default WSL distro. Programs, scripts, shortcuts, Windows links
   and junctions, and files on other machines never open. Quote a path that
   contains spaces. GhostWin-generated text/HTML exports still open.

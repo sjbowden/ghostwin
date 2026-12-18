@@ -31,9 +31,12 @@ const Opening = enum {
     direct,
     /// Its application can run formulas or fetch content that the file names.
     confirm,
+    /// A folder whose listing makes Explorer read shortcuts or folder settings,
+    /// which can point at another machine.
+    confirm_folder,
 };
 const document_types = std.StaticStringMapWithEql(Opening, std.ascii.eqlIgnoreCase).initComptime(.{
-    .{ "txt", .direct },   .{ "log", .direct },   .{ "md", .direct },    .{ "json", .direct },
+    .{ "txt", .direct },   .{ "log", .direct },   .{ "md", .confirm },   .{ "json", .direct },
     .{ "yaml", .direct },  .{ "yml", .direct },   .{ "toml", .direct },  .{ "png", .direct },
     .{ "jpg", .direct },   .{ "jpeg", .direct },  .{ "gif", .direct },   .{ "bmp", .direct },
     .{ "webp", .direct },  .{ "pdf", .confirm },  .{ "csv", .confirm },  .{ "tsv", .confirm },
@@ -78,10 +81,14 @@ fn openNow(arena: Allocator, io: std.Io, text: []const u8) !void {
     const file = try verify(arena, path);
     defer _ = kernel32.CloseHandle(file.handle);
 
-    if (file.opening == .confirm) {
+    if (file.opening != .direct) {
         const prompt = try std.mem.concat(arena, u8, &.{
-            "Open this file in its usual application?\n" ++
-                "It can contain formulas or fetch content from elsewhere. Continue only if you trust it.\n\n",
+            if (file.opening == .confirm)
+                "Open this file in its usual application?\n" ++
+                    "It can contain formulas or fetch content from elsewhere. Continue only if you trust it.\n\n"
+            else
+                "Open this folder in Explorer?\n" ++
+                    "It holds shortcuts or folder settings, which can make Explorer contact another computer. Continue only if you trust it.\n\n",
             try std.unicode.utf16LeToUtf8Alloc(arena, file.path),
         });
         const flags = w32.MB_OKCANCEL | w32.MB_ICONWARNING | w32.MB_DEFBUTTON2 | MB_SETFOREGROUND;
@@ -180,6 +187,29 @@ const Verified = struct {
     opening: Opening,
 };
 
+/// Whether Explorer, listing this folder, reads files that can name another
+/// machine: folder settings, shortcuts and their relatives.
+fn hasShellPointers(arena: Allocator, dir: []const u8) !bool {
+    const pattern = try std.mem.concat(arena, u8, &.{ dir, if (std.mem.endsWith(u8, dir, "\\")) "*" else "\\*" });
+    var data: WIN32_FIND_DATAW = undefined;
+    const find = FindFirstFileW(try std.unicode.utf8ToUtf16LeAllocZ(arena, pattern), &data);
+    if (find == windows.INVALID_HANDLE_VALUE) return false;
+    defer _ = FindClose(find);
+    var count: usize = 0;
+    while (true) : (count += 1) {
+        // shortcut: a huge folder is treated as risky instead of listed in full
+        if (count == 10_000) return true;
+        var buf: [3 * 260]u8 = undefined;
+        const len = std.unicode.wtf16LeToWtf8(&buf, std.mem.sliceTo(&data.name, 0));
+        const name = buf[0..len];
+        if (std.ascii.eqlIgnoreCase(name, "desktop.ini")) return true;
+        for ([_][]const u8{ ".lnk", ".url", ".library-ms", ".searchconnector-ms", ".scf" }) |ext| {
+            if (std.ascii.endsWithIgnoreCase(name, ext)) return true;
+        }
+        if (FindNextFileW(find, &data) == 0) return false;
+    }
+}
+
 /// Whether `name` is an installed WSL distro. For any other name Windows can
 /// look for `\\wsl$` on the network.
 fn isDistro(arena: Allocator, name: []const u8) !bool {
@@ -254,9 +284,17 @@ fn verify(arena: Allocator, path: []const u8) !Verified {
 
     const target = try parse(arena, final) orelse return error.UnsafeTarget;
     if (target != .windows) return error.UnsafeTarget;
-    // The shell treats a folder named `x.{CLSID}` as that shell object.
-    if (is_dir and std.mem.find(u8, final, ".{") != null) return error.UnsafeTarget;
-    const opening: Opening = if (is_dir) .direct else documentOpening(final) orelse return error.UnsafeTarget;
+    // The shell treats a folder named `x.{CLSID}` as that shell object, also
+    // for a file in it.
+    if (std.mem.find(u8, final, ".{") != null) return error.UnsafeTarget;
+    // The shell drops a trailing dot or space, so it would open another item.
+    var names = std.mem.splitScalar(u8, final[rootLen(final).?..], '\\');
+    while (names.next()) |name| {
+        if (std.mem.endsWith(u8, name, ".") or std.mem.endsWith(u8, name, " ")) return error.UnsafeTarget;
+    }
+    const opening: Opening = if (!is_dir)
+        documentOpening(final) orelse return error.UnsafeTarget
+    else if (try hasShellPointers(arena, final)) .confirm_folder else .direct;
     // Without the separator the shell could take a folder `x` for `x.exe`.
     const separator = if (is_dir and !std.mem.endsWith(u8, final, "\\")) "\\" else "";
     return .{
@@ -293,6 +331,9 @@ extern "advapi32" fn RegEnumKeyExW(w32.HKEY, u32, [*]u16, *u32, ?*u32, ?[*]u16, 
 extern "kernel32" fn GetSystemDirectoryW([*]u16, u32) callconv(.winapi) u32;
 extern "kernel32" fn GetDriveTypeW([*:0]const u16) callconv(.winapi) u32;
 extern "kernel32" fn FindFirstFileW([*:0]const u16, *WIN32_FIND_DATAW) callconv(.winapi) windows.HANDLE;
+extern "kernel32" fn CreateDirectoryW([*:0]const u16, ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn GetShortPathNameW([*:0]const u16, [*]u16, u32) callconv(.winapi) u32;
+extern "kernel32" fn FindNextFileW(windows.HANDLE, *WIN32_FIND_DATAW) callconv(.winapi) i32;
 extern "kernel32" fn FindClose(windows.HANDLE) callconv(.winapi) i32;
 extern "kernel32" fn GetFileInformationByHandleEx(windows.HANDLE, i32, *anyopaque, u32) callconv(.winapi) i32;
 
@@ -336,10 +377,10 @@ test "local file link refuses other machines, devices, streams and malformed tex
 }
 
 test "local file link opens documents but nothing that can run" {
-    for ([_][]const u8{ "C:\\a.txt", "C:\\a.PNG", "C:\\x.exe\\a.png", "\\\\wsl.localhost\\U\\a.md" }) |path| {
+    for ([_][]const u8{ "C:\\a.txt", "C:\\a.PNG", "C:\\x.exe\\a.png", "\\\\wsl.localhost\\U\\a.log" }) |path| {
         try std.testing.expectEqual(Opening.direct, documentOpening(path));
     }
-    for ([_][]const u8{ "C:\\a.PDF", "C:\\a.csv", "C:\\a.txt.docx", "C:\\a.xlsx" }) |path| {
+    for ([_][]const u8{ "C:\\a.md", "C:\\a.PDF", "C:\\a.csv", "C:\\a.txt.docx", "C:\\a.xlsx" }) |path| {
         try std.testing.expectEqual(Opening.confirm, documentOpening(path));
     }
     for ([_][]const u8{
@@ -360,8 +401,10 @@ test "local file link checks the real file" {
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.createDir(io, "folder", .default_dir);
-    for ([_][]const u8{ "a.txt", "a.cmd", "folder/b.txt" }) |name| {
+    for ([_][]const u8{ "folder", "shortcuts", "settings", "x.{20D04FE0-3AEA-1069-A2D8-08002B30309D}" }) |name| {
+        try tmp.dir.createDir(io, name, .default_dir);
+    }
+    for ([_][]const u8{ "a.txt", "a.cmd", "folder/b.txt", "shortcuts/a.LNK", "settings/desktop.ini", "x.{20D04FE0-3AEA-1069-A2D8-08002B30309D}/b.txt" }) |name| {
         try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
     }
     const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
@@ -369,11 +412,14 @@ test "local file link checks the real file" {
     const made = try std.process.run(arena, io, .{ .argv = &.{ "cmd.exe", "/c", "mklink", "/J", junction, try std.mem.concat(arena, u8, &.{ root, "\\folder" }) } });
     try testing.expect(made.term == .exited and made.term.exited == 0);
 
-    for ([_]struct { []const u8, anyerror!bool }{
-        .{ "folder", true },
-        .{ "folder\\", true },
-        .{ "a.txt", false },
-        .{ "folder\\b.txt", false },
+    for ([_]struct { []const u8, anyerror!Opening }{
+        .{ "folder", .direct },
+        .{ "shortcuts", .confirm_folder },
+        .{ "settings\\", .confirm_folder },
+        .{ "x.{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\b.txt", error.UnsafeTarget },
+        .{ "folder\\", .direct },
+        .{ "a.txt", .direct },
+        .{ "folder\\b.txt", .direct },
         .{ "a.cmd", error.UnsafeTarget },
         .{ "junction", error.UnsafeTarget },
         .{ "junction\\b.txt", error.UnsafeTarget },
@@ -383,13 +429,27 @@ test "local file link checks the real file" {
     }) |case| {
         errdefer std.debug.print("case: {s}\n", .{case[0]});
         const path = try std.mem.concat(arena, u8, &.{ root, "\\", case[0] });
-        if (case[1]) |is_dir| {
+        if (case[1]) |opening| {
             const file = try verify(arena, path);
             defer _ = kernel32.CloseHandle(file.handle);
+            const is_dir = !std.mem.endsWith(u8, case[0], ".txt");
+            try testing.expectEqual(opening, file.opening);
             try testing.expectEqual(is_dir, file.is_dir);
             try testing.expectEqual(is_dir, file.path[file.path.len - 1] == '\\');
             if (!is_dir) try testing.expect(std.meta.isError(tmp.dir.deleteFile(io, case[0])));
         } else |err| try testing.expectError(err, verify(arena, path));
+    }
+    // `\\?\` keeps a trailing dot, as WSL would; the short name reaches it.
+    const dotted = try std.unicode.utf8ToUtf16LeAllocZ(arena, try std.mem.concat(arena, u8, &.{ "\\\\?\\", root, "\\a long dotted name." }));
+    try testing.expect(CreateDirectoryW(dotted, null) != 0);
+    var short: [1024]u16 = undefined;
+    const short_len = GetShortPathNameW(dotted, &short, short.len);
+    try testing.expect(short_len > 0 and short_len < short.len);
+    const short_path = try std.unicode.utf16LeToUtf8Alloc(arena, short[4..short_len]);
+    // shortcut: skipped where the volume makes no 8.3 names
+    if (std.mem.findScalar(u8, short_path[std.mem.findScalarLast(u8, short_path, '\\').?..], '~') != null) {
+        try tmp.dir.writeFile(io, .{ .sub_path = "a long dotted name./b.txt", .data = "x" });
+        try testing.expectError(error.UnsafeTarget, verify(arena, try std.mem.concat(arena, u8, &.{ short_path, "\\b.txt" })));
     }
 }
 

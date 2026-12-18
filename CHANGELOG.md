@@ -10,9 +10,10 @@ includes the underlying upstream commit when known.
 
 - Open folders and passive documents from Windows paths, WSL paths and `file:`
   links, such as those of `ls --hyperlink`. The file is opened and its real
-  location and type are checked first, and PDF, CSV and Office files ask
-  before they open. Programs, scripts, shortcuts, Windows
-  links and junctions, and files on other machines stay blocked.
+  location and type are checked first, and Markdown, PDF, CSV and Office
+  files, and folders that hold shortcuts, ask before they open. Programs,
+  scripts, shortcuts, Windows links and junctions, and files on other machines
+  stay blocked.
 
 ### Screen readers
 
