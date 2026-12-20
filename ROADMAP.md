@@ -1,10 +1,9 @@
 # Windows Feature Roadmap
 
 Close the remaining Windows UI and distribution gaps while keeping the shared
-terminal core aligned with upstream. The tab overview and the inspector have
-shipped. Finish distribution before the larger session-lifetime changes needed
-for undo and redo. Keep security restrictions until a tested replacement is
-available.
+terminal core aligned with upstream. The tab overview, the inspector and
+session undo and redo have shipped. Keep security restrictions until a tested
+replacement is available.
 
 The remaining work comes first. None of it has a release date. The
 [1.4 release audit](#14-release-audit) records what was verified for 1.4.0.
@@ -24,14 +23,14 @@ installer. Signing needs only phase 1.
 - [x] **Phase 2: per-user installer.** An Inno Setup installer that needs no
   administrator rights, alongside the portable ZIP. Updating does not close a
   running session, and uninstalling keeps the user's configuration. Tip builds
-  have it now, and stable releases after 1.4.1. See
+  and stable releases since 1.4.2 have it. See
   [Installer](DEVELOPMENT.md#installer).
 - [ ] **Phase 3: code signing.** Sign the executable and the installer of
   stable releases. Tip builds stay unsigned. The signing service has to accept
   the project first.
 - [x] **Phase 4: updater.** Follow the stable or tip channel, and download,
   verify and install an update for an installed copy. Checking and notifying
-  stays the default. Tip builds have it now, and stable releases after 1.4.1.
+  stays the default. Tip builds and stable releases since 1.4.2 have it.
 - [ ] **Phase 5: winget and Scoop.** List stable releases on both and keep the
   listings current. The manifests for `shiweis.GhostWin` and `ghostwin` are
   ready and tested in CI. They can be submitted once a stable release has the
@@ -41,7 +40,7 @@ MSI, MSIX and Microsoft Store packages are not planned.
 
 ## Screen reader access
 
-Status: done on `main`, and in stable releases after 1.4.1. See
+Status: done, and in stable releases since 1.4.2. See
 [Since 1.4.0](#since-140).
 
 - Check it with Narrator and NVDA, and on a display at 150% scaling. The
@@ -49,24 +48,20 @@ Status: done on `main`, and in stable releases after 1.4.1. See
   cover the rectangles at 150%.
 - Report text attributes, such as colors, if screen reader users need them.
 
-## Undo and redo
-
-Status: planned.
-
-- Add a Windows undo stack for creating and closing windows, tabs, and splits.
-- Retain closed sessions for the configured `undo-timeout`, with bounded
-  resources and explicit expiry/shutdown cleanup.
-- Preserve live processes and split layouts during that grace period.
-  Recreating a dead process is not equivalent to restoring its session.
-- Keep shell-command and terminal-application undo separate; this feature
-  must not claim to undo commands already executed.
-
 ## Live tab thumbnails
 
 Status: planned. The tab overview shows a searchable list of titles.
 
 - Add live thumbnails to the title list. Verify previews after tab reorder,
   detach and closure, including at different monitor DPIs.
+
+## Window state restoration
+
+Status: planned. `window-save-state` is implemented only in the macOS app.
+
+- Save the windows, tabs, split layouts and working directories at quit and
+  restore them at the next launch, as the configuration value asks.
+- A restored pane starts a new shell; its earlier process is gone.
 
 ## Platform constraints
 
@@ -76,9 +71,7 @@ Status: planned. The tab overview shows a searchable list of titles.
 - CSI 8 t resizing is already opt-in. Test supported ConPTY versions and
   investigate upstream improvements, but do not promise delivery of requests
   ConPTY consumes before Ghostty receives them.
-- Upstream session undo and redo exist only in the macOS application, so the
-  Windows version needs its own design. CLI window-control IPC and the
-  on-screen keyboard action are GTK-specific.
+- CLI window-control IPC and the on-screen keyboard action are GTK-specific.
 
 ## Completion requirements
 
@@ -312,3 +305,10 @@ merged upstream commit.
   process read it, received the events for output and focus, and stayed
   attached through about 2,300 focus changes between two panes without a hang.
   [Client test](test/win32/test_accessibility.ps1)
+- [x] **Undo and redo.** `undo` and `redo` cover new and closed windows, tabs
+  and splits and pane moves for `undo-timeout`. A restored session keeps its
+  process and its pane window. A window closed when GhostWin then quits is
+  not kept. Merging tabs and moving a tab to a new window clear the steps.
+  [Step tests](src/apprt/win32/Undo.zig),
+  [native window tests](src/apprt/win32/Window.zig) and
+  [live process test](test/win32/test_undo.ps1)
