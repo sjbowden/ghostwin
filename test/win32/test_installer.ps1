@@ -26,6 +26,7 @@ $define = @{
     AppGuid = $guid; DisplayName = $title
     EnvironmentKey = 'Software\GhostWinInstallerTest\Environment'
     ClassesKey = 'Software\GhostWinInstallerTest\Classes'
+    AppPathsKey = 'Software\GhostWinInstallerTest\App Paths\ghostwin.exe'
 }
 $oldVersion = '0.0.1-old.1+abc'
 
@@ -64,6 +65,8 @@ $modules = New-Object System.Collections.ArrayList
 function Use-Version([string]$Version) {
     # What a running GhostWin of this version holds.
     [void]$held.Add([InstallerTestProcess]::StartSuspended("$app\ghostwin.exe"))
+    # A CLI action that someone runs through the console launcher.
+    [void]$held.Add([InstallerTestProcess]::StartSuspended("$app\ghostwin.com"))
     [void]$held.Add([InstallerTestProcess]::StartSuspended("$app\app-$Version\OpenConsole.exe"))
     $module = [InstallerTestProcess]::LoadLibraryEx("$app\app-$Version\conpty.dll", [IntPtr]::Zero, 0x900)
     if ($module -eq [IntPtr]::Zero) { throw "Could not load conpty.dll of $Version." }
@@ -96,6 +99,11 @@ function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm S
 function Get-TestPath { (Get-Item -LiteralPath "$testKey\Environment").GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
 function Get-VersionDirs { (Get-ChildItem -LiteralPath $app -Directory -Filter 'app-*' | Where-Object Name -ne 'app-data' | Sort-Object Name | ForEach-Object Name) -join ',' }
 function Get-OldExecutables { @(Get-ChildItem -LiteralPath $app -Filter 'ghostwin-*.old.exe').Count }
+function Get-OldLaunchers { @(Get-ChildItem -LiteralPath $app -Filter 'ghostwin-*.old.com').Count }
+function Get-AppPath {
+    $key = Get-Item -LiteralPath "$testKey\App Paths\ghostwin.exe" -ErrorAction SilentlyContinue
+    if ($key) { $key.GetValue('') }
+}
 function Get-MenuCommands {
     foreach ($parent in 'Directory', 'Directory\Background', 'Drive') {
         $key = Get-Item -LiteralPath "$testKey\Classes\$parent\shell\GhostWin\command" -ErrorAction SilentlyContinue
@@ -110,6 +118,8 @@ function Assert-Unchanged([string]$Hash, [string]$What) {
     Assert-Equal $Hash (Get-Hash "$app\ghostwin.exe") "$What replaced the executable"
     Assert-Equal "app-$oldVersion" (Get-VersionDirs) "$What changed the version directories"
     Assert-Equal 0 (Get-OldExecutables) "$What left a renamed executable"
+    Assert-Equal $oldLauncherHash (Get-Hash "$app\ghostwin.com") "$What replaced the launcher"
+    Assert-Equal 0 (Get-OldLaunchers) "$What left a renamed launcher"
     Assert-True (Test-Path -LiteralPath $startLink) "$What removed the Start menu shortcut."
     Assert-Equal 3 @(Get-MenuCommands).Count "Folder menu entries. $What changed them"
     Assert-Equal "C:\Foo;C:\Bar;$app" (Get-TestPath) "$What changed PATH"
@@ -144,6 +154,10 @@ try {
     try { $stream.WriteByte(0) } finally { $stream.Dispose() }
     $oldHash = Get-Hash "$oldStage\ghostwin.exe"
     $newHash = Get-Hash "$StageDir\ghostwin.exe"
+    $stream = [System.IO.File]::Open("$oldStage\ghostwin.com", 'Append')
+    try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+    $oldLauncherHash = Get-Hash "$oldStage\ghostwin.com"
+    $newLauncherHash = Get-Hash "$StageDir\ghostwin.com"
 
     $common = @{ OutDir = "$root\setup"; Iscc = $Iscc; Required = $true }
     $oldSetup = & $compile @common -SourceDir $oldStage -Version $oldVersion -FileName old -Define $define
@@ -162,6 +176,7 @@ try {
     Set-Content -LiteralPath "$app\app-data\mine.txt" 'mine'
     Invoke-Setup $oldSetup 0 @("/DIR=`"$app`"")
     Assert-Equal $oldHash (Get-Hash "$app\ghostwin.exe") 'Installed executable'
+    Assert-Equal $oldLauncherHash (Get-Hash "$app\ghostwin.com") 'Installed launcher'
     Assert-Equal "app-$oldVersion" (Get-VersionDirs) 'Version directories after the first install'
     foreach ($name in 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt') {
         Assert-Equal (Get-Hash "$StageDir\$name") (Get-Hash "$app\app-$oldVersion\$name") "Installed $name"
@@ -170,6 +185,9 @@ try {
     $commands = @(Get-MenuCommands)
     Assert-Equal 3 $commands.Count 'Folder menu entries'
     Assert-Equal "`"$app\ghostwin.exe`" --working-directory=`"%V.`"" $commands[0] 'Folder menu command'
+    # The Run dialog prefers this to PATH, where it would find the console
+    # launcher and show a console window first.
+    Assert-Equal "$app\ghostwin.exe" (Get-AppPath) 'Application path for the Run dialog'
     Assert-True (Test-Path -LiteralPath $startLink) 'No Start menu shortcut.'
     Assert-True (-not (Test-Path -LiteralPath $desktopLink)) 'A desktop shortcut was made without being asked for.'
     Assert-Equal $oldVersion (Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion 'Version in the uninstall entry'
@@ -198,6 +216,10 @@ try {
     try { Invoke-Setup $newSetup 5 } finally { $lock.Dispose() }
     Assert-Unchanged $oldHash 'A failure to rename the executable'
 
+    $lock = [System.IO.File]::Open("$app\ghostwin.com", 'Open', 'Read', 'Read')
+    try { Invoke-Setup $newSetup 5 } finally { $lock.Dispose() }
+    Assert-Unchanged $oldHash 'A failure to rename the launcher'
+
     # "Skip this file" on the executable must not clean up the old version.
     Assert-SkipIsSafe 'while the old version runs'
 
@@ -205,6 +227,8 @@ try {
     Invoke-Setup $newSetup 0
     Assert-Equal $newHash (Get-Hash "$app\ghostwin.exe") 'Executable after the update'
     Assert-Equal 1 (Get-OldExecutables) 'Renamed executables while the old version runs'
+    Assert-Equal $newLauncherHash (Get-Hash "$app\ghostwin.com") 'Launcher after the update'
+    Assert-Equal 1 (Get-OldLaunchers) 'Renamed launchers while the old version runs'
     Assert-Equal "app-$oldVersion,app-$version" (Get-VersionDirs) 'Version directories while the old version runs'
     Assert-Equal @(Get-ChildItem -LiteralPath $StageDir\share -Recurse -File).Count `
         @(Get-ChildItem -LiteralPath "$app\app-$oldVersion\share" -Recurse -File).Count 'Files of the running version'
@@ -221,7 +245,9 @@ try {
     Use-Version $version
     Invoke-Setup $newSetup 0 @('/TASKS=desktopicon')
     Assert-Equal 2 (Get-OldExecutables) 'Renamed executables after a reinstall'
+    Assert-Equal 2 (Get-OldLaunchers) 'Renamed launchers after a reinstall'
     Assert-Equal 'C:\Foo;C:\Bar' (Get-TestPath) 'PATH after turning it off'
+    Assert-Equal "$app\ghostwin.exe" (Get-AppPath) 'Application path without the PATH option'
     Assert-Equal 0 @(Get-MenuCommands).Count 'Folder menu entries after turning them off'
     Assert-True (Test-Path -LiteralPath $desktopLink) 'No desktop shortcut.'
     foreach ($process in $held) { Assert-True ([InstallerTestProcess]::IsAlive($process)) 'An installer run ended a running process.' }
@@ -234,6 +260,8 @@ try {
     Stop-Held
     Invoke-Setup $newSetup 0
     Assert-Equal 0 (Get-OldExecutables) 'Renamed executables after the cleanup'
+    Assert-Equal 0 (Get-OldLaunchers) 'Renamed launchers after the cleanup'
+    Assert-Equal $newLauncherHash (Get-Hash "$app\ghostwin.com") 'Launcher after the cleanup'
     Assert-Equal "app-$version" (Get-VersionDirs) 'Version directories after the cleanup'
     Assert-Equal 'C:\Foo;C:\Bar' (Get-TestPath) 'PATH option after an update'
     Assert-True (Test-Path -LiteralPath $desktopLink) 'An update removed the desktop shortcut.'
@@ -281,6 +309,7 @@ try {
     Assert-True (Test-Path -LiteralPath "$app\app-data\mine.txt") 'The uninstaller removed a file that is not ours.'
     Assert-Equal '' (Get-TestPath) 'PATH after the uninstall'
     Assert-Equal 0 @(Get-MenuCommands).Count 'Folder menu entries after the uninstall'
+    Assert-True (-not (Test-Path -LiteralPath "$testKey\App Paths\ghostwin.exe")) 'The uninstaller left the application path.'
     Assert-True (-not (Test-Path -LiteralPath $startLink) -and -not (Test-Path -LiteralPath $desktopLink)) 'The uninstaller left a shortcut.'
     Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'The uninstaller left its registry entry.'
     Write-Output "PASS: installer $version"

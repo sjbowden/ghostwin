@@ -20,7 +20,7 @@ if ($InstallRoot.StartsWith('\\')) {
 }
 
 $requiredFiles = @(
-    'bin\ghostwin.exe', 'bin\conpty.dll', 'bin\OpenConsole.exe',
+    'bin\ghostwin.exe', 'bin\ghostwin.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
     'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt'
 )
 $resourceDirs = @('share\ghostty\themes', 'share\ghostty\shell-integration')
@@ -138,7 +138,7 @@ try {
             Measure-Object -Property Length -Sum).Sum
         $programs = @(
             Get-ChildItem -LiteralPath $build.FullName -File -Force |
-                Where-Object { $_.Extension -in '.exe', '.dll' } |
+                Where-Object { $_.Extension -in '.exe', '.com', '.dll' } |
                 Sort-Object { $_.Name -notin 'ghostwin.exe', 'ghostty.exe' }, Name
         )
         $lastWrite = $build.LastWriteTimeUtc

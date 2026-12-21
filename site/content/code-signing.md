@@ -6,22 +6,22 @@ description: "How GhostWin releases are built and signed, who approves a signatu
 
 # Code signing policy
 
-> **Releases are not signed yet.** {{name}} is applying to the
+> **Releases are not signed yet.** The
 > [SignPath Foundation](https://signpath.org/), which signs open-source
-> software free of charge. This page is the policy for the signatures it will
-> provide. Until then, [check a download](/download/#check-a-download) with
+> software free of charge, has accepted {{name}}, and signing is being set
+> up. This page is the policy for the signatures it will provide. Until the
+> first signed release, [check a download](/download/#check-a-download) with
 > its build attestation.
 
-Once the project is accepted: free code signing provided by
-[SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/). Windows will then name SignPath
-Foundation as the publisher of {{name}}.
+Free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/). Windows will name
+SignPath Foundation as the publisher of {{name}}.
 
 ## What is signed
 
-- Stable releases: `{{exe}}` and the installer. Both are built from the
-  [source]({{repo_url}}) by this repository's GitHub Actions workflows, never
-  on a personal computer.
+- Stable releases: `{{exe}}`, the console launcher `ghostwin.com` and the
+  installer. All three are built from the [source]({{repo_url}}) by this
+  repository's GitHub Actions workflows, never on a personal computer.
 - Not tip builds. They are published without a person's approval.
 - Not `conpty.dll` and `OpenConsole.exe`. They are
   [Microsoft's](https://github.com/microsoft/terminal) open-source console

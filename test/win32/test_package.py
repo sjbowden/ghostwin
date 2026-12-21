@@ -26,7 +26,7 @@ class WindowsPackage(unittest.TestCase):
         (self.root / ".gitignore").write_text("zig-out/\ndist/windows/_stage/\ndist/windows/*.zip\n")
         self.payload = self.root / "zig-out"
         self.files = (
-            "bin/ghostwin.exe", "bin/conpty.dll", "bin/OpenConsole.exe",
+            "bin/ghostwin.exe", "bin/ghostwin.com", "bin/conpty.dll", "bin/OpenConsole.exe",
             "share/terminfo/ghostty.terminfo", "share/licenses/conpty/LICENSE.txt",
             "share/ghostty/themes/Fixture Theme",
             "share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1",

@@ -105,12 +105,19 @@ A file for [guiding coding agents](https://agents.md/).
 - Create a local portable ZIP with `bash dist/windows/package.sh`. It builds
   and then runs `dist/windows/package.ps1`, the script CI uses. Published
   files come from CI, never from a local build.
-- Keep `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe` together beside the
-  `share/` tree in the packaged relative layout. Copy both console runtime
-  files alongside staged Windows test executables too. The pinned Microsoft
-  backend avoids query/reply loops in the inbox Windows console host.
+- Keep `ghostwin.exe`, `ghostwin.com`, `conpty.dll`, and `OpenConsole.exe`
+  together beside the `share/` tree in the packaged relative layout. Copy both
+  console runtime files alongside staged Windows test executables too. The
+  pinned Microsoft backend avoids query/reply loops in the inbox Windows
+  console host.
   `share/terminfo/ghostty.terminfo` is the resource-directory sentinel;
   omitting it causes bundled themes and shell integration discovery to fail.
+- `ghostwin.com` is the console launcher (`src/apprt/win32/launcher.zig`): a
+  shell waits for a CLI action such as `ghostwin +list-themes` only through
+  it. It must stay a console-subsystem program that shares the name of the
+  executable. After changing it or how a `+` action starts, run
+  `test/win32/test_cli_launcher.ps1` under both PowerShell engines and
+  `bash test/win32/ghostty_test.sh list_themes`.
 - The package script produces
   `dist/windows/ghostwin-x64-<version>.zip` and, when Inno Setup 6 is
   installed or `GHOSTWIN_ISCC` names its `ISCC.exe`,
@@ -122,6 +129,14 @@ A file for [guiding coding agents](https://agents.md/).
   deleted; Windows lets the directory of a running version be renamed and
   emptied. After changing the installer, run `test/win32/test_installer.ps1`
   under both PowerShell engines.
+- Stable releases are signed through SignPath once the repository variable
+  `SIGNPATH_SIGN` is `true`; see "Code signing" in `DEVELOPMENT.md`. Sign only
+  GhostWin's own programs and the installer, never Microsoft's console
+  runtime, and never a tip build. The artifact configurations in
+  `dist/windows/signing/` are copies of the ones in the SignPath project;
+  change both. After changing `dist/windows/verify-signature.ps1`, run
+  `test/win32/test_verify_signature.ps1` under both PowerShell engines.
+  Approving a signing request is a maintainer operation.
 - winget and Scoop manifests come from the templates in
   `dist/windows/packaging/`. Never change the package names
   (`shiweis.GhostWin`, `ghostwin`). Run `test/win32/test_listings.ps1` without

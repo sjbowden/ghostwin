@@ -202,14 +202,42 @@ The ZIP is written to `dist/windows/ghostwin-x64-<version>.zip`, with
 calls `dist/windows/package.ps1`, the script CI runs. With Inno Setup 6
 installed it also writes `ghostwin-x64-<version>-setup.exe` (see
 [Installer](#installer)).
-Extract the ZIP anywhere, keeping `ghostwin.exe`, `conpty.dll`, and `OpenConsole.exe`
-together beside the bundled `share/` tree. The pinned Microsoft ConPTY backend
+Extract the ZIP anywhere, keeping `ghostwin.exe`, `ghostwin.com`, `conpty.dll`, and
+`OpenConsole.exe` together beside the bundled `share/` tree. `ghostwin.com` is
+the [console launcher](#console-launcher). The pinned Microsoft ConPTY backend
 is downloaded automatically when building the Windows app; its MIT license is
 included under `share/licenses/conpty/`.
 `share/terminfo/ghostty.terminfo` is the resource-directory sentinel; themes
 and automatic shell integration depend on that layout. Packaging does not
 install files under `%LOCALAPPDATA%`; that directory is used for configuration.
 Publishing is described under [Releases](#releases).
+
+### Console launcher
+
+`ghostwin.exe` is a GUI program, so that starting it opens no console window.
+PowerShell and cmd do not wait for a GUI program: after `ghostwin.exe +version`
+the prompt returns while the action still prints, and an interactive action
+such as `+list-themes` shares the keyboard with the shell. The build therefore
+also installs `ghostwin.com` (`src/apprt/win32/launcher.zig`), a console
+program. `PATHEXT` lists `.COM` before `.EXE`, so `ghostwin` in a shell runs
+it. It starts the `ghostwin.exe` beside it with the same command line. For a
+CLI action, which it detects with the code `ghostwin.exe` uses, it waits and
+returns the exit code; otherwise it returns at once. Visual Studio's
+`devenv.com` works the same way.
+
+- The Scoop manifest names `ghostwin.com` as the command. Scoop makes its shim
+  a GUI program when the target is one, and then an action prints nothing.
+- The Run dialog would also find `ghostwin.com` on `PATH` and show a console
+  window first. The installer registers `ghostwin.exe` under `App Paths`, which
+  the Run dialog reads before `PATH`. A portable or Scoop copy has no such
+  entry.
+- `consoleAllocationPolicy` in the manifest would make the launcher
+  unnecessary, but needs Windows 11 24H2.
+
+`test/win32/test_cli_launcher.ps1` checks in a hidden console that a shell
+waits for an action and sees its exit code; run it under both PowerShell
+engines. `bash test/win32/ghostty_test.sh list_themes` drives the theme browser
+from cmd and PowerShell in a GhostWin window.
 
 ### Installer
 
@@ -222,6 +250,7 @@ image, 6.7.1 on 2026-12-17, and refuses to publish without an installer.
 ```
 %LOCALAPPDATA%\Programs\GhostWin\
   ghostwin.exe          stable path for shortcuts, PATH and taskbar pins
+  ghostwin.com          the console launcher, for `ghostwin +action` in a shell
   unins000.exe, .dat    the uninstaller
   app-<version>\        conpty.dll, OpenConsole.exe, share\ and LICENSE
 ```
@@ -233,8 +262,10 @@ beside itself, which is the portable layout.
 An update must not close a session. Windows cannot overwrite a running
 executable but can rename it, so Setup writes the new `app-<version>\`, renames
 the old `ghostwin.exe` to `ghostwin-<n>.old.exe` and writes the new one. A
-failed update puts the old executable back. Old versions are removed only once
-every `.old.exe` could be deleted, which Windows refuses while one runs. Do not
+failed update puts the old executable back. The launcher is replaced the same
+way, as `ghostwin-<n>.old.com`: it runs for as long as the action it started.
+Old versions are removed only once every `.old.exe` and `.old.com` could be
+deleted, which Windows refuses while one runs. Do not
 test for use by renaming the version directory: Windows allows that while its
 programs run, and then lets its other files be deleted.
 
@@ -332,7 +363,8 @@ change.
 3. Windows Release checks the tag and the changelog section, runs Windows CI
    on the tag and publishes the release with the installer, the ZIP,
    `SHA256SUMS.txt` and `update.json`. With **draft** ticked it stops at a draft: read it and
-   publish it. Until then no user sees it.
+   publish it. Until then no user sees it. While signing is on, the run
+   waits twice for an approval in SignPath; see [Code signing](#code-signing).
 4. Publishing the release, either way, deploys <https://ghostwin.dev> again
    so that it names the new version.
 
@@ -370,6 +402,60 @@ above apart from the 7 days for that fix, run Windows Promote. Otherwise create
 section, run the Windows CI workflow by hand on the branch, tag the branch, and
 merge the tag back into `main` so that tip versions move past it. Delete the
 branch after the merge.
+
+### Code signing
+
+Stable releases are to be signed through the
+[SignPath Foundation](https://signpath.org/), which accepted GhostWin on
+2026-12-21. Signing is off until the repository variable `SIGNPATH_SIGN` is
+`true`; a release is unsigned until then. Tip builds are never signed,
+because a person approves every signature.
+
+With signing on, the **Sign** job of Windows Release runs between CI and the
+release. It sends `ghostwin.exe` and `ghostwin.com` to SignPath, packs the
+ZIP and the installer again around the signed programs, sends the installer,
+writes `SHA256SUMS.txt` and `update.json` from the final files, and installs
+and removes the signed installer on the runner. `conpty.dll` and
+`OpenConsole.exe` stay as Microsoft built and signed them, and the
+uninstaller that Inno Setup generates is not signed. Nothing is compiled a
+second time.
+
+Each of the two requests waits up to two hours for an approver: open the
+request in SignPath, compare it with the run and approve it. A request that
+runs out of time fails the job; run the failed job again.
+
+`dist/windows/verify-signature.ps1` is the check that the job applies to
+every signed file: a valid signature inside the file, made by SignPath
+Foundation, with a timestamp. `test/win32/test_verify_signature.ps1` tests
+it with a certificate made for the run.
+
+The SignPath project needs:
+
+- the trusted build system GitHub.com and this repository's URL;
+- two artifact configurations with the slugs `executables` and `installer`,
+  copied from `dist/windows/signing/`. Change them in the repository first;
+- the signing policies `test-signing` and `release-signing`, with the CI
+  user as submitter.
+
+The repository needs the variable `SIGNPATH_ORGANIZATION_ID`, the secret
+`SIGNPATH_API_TOKEN` (the CI user's token), the
+[SignPath GitHub App](https://github.com/apps/signpath) installed on it and,
+when the project's slug is not `ghostwin`, the variable
+`SIGNPATH_PROJECT_SLUG`.
+
+SignPath holds `ghostwin.exe` to the product name GhostWin and to its own
+product version. It cannot do that for the installer, whose version
+resource Inno Setup pads with spaces, so the Sign job checks the installer's
+name and version itself. The launcher has no version resource.
+
+To try a change to the signing steps without a release, run the workflow on
+the branch as a signing test. It signs a development build with SignPath's
+test certificate, which no machine trusts, needs no approval and publishes
+nothing; the files are in the run's `windows-package-signed` artifact:
+
+```bash
+gh workflow run windows-release.yml --ref <branch> -f signing-test=true
+```
 
 ### Package managers
 
@@ -532,6 +618,7 @@ bash test/win32/ghostty_test.sh visibility
 bash test/win32/ghostty_test.sh injected_text
 bash test/win32/ghostty_test.sh accessibility
 bash test/win32/ghostty_test.sh output_flood
+bash test/win32/ghostty_test.sh list_themes
 ```
 
 The resize test uses a file handshake. The overview test sends messages only
@@ -745,6 +832,23 @@ below exist only here. Keep such a feature when it is a real quality-of-life
 gain. When an upstream merge brings the same capability with different
 behavior or names, adopt upstream's version and retire the fork's.
 
+A new feature of this kind must meet these rules:
+
+- **Off by default.** It adds no default keybind, no config option and no
+  permanent UI. Command palette entries are fine.
+- **Labeled.** Where users read about it (the action's documentation in
+  `src/input/Binding.zig`, the README, the site and the changelog), say that
+  it is GhostWin only, that upstream Ghostty does not have it, and that it may
+  change or be removed if upstream adds its own.
+- **No code in the macOS or GTK apps.** Upstream maintains `macos/` and
+  `src/apprt/gtk/`. This project does not ship those apps and its CI does not
+  build them, so code added there is untested and only causes conflicts on
+  upstream merges. The one exception is what shared code needs to compile,
+  such as adding a new action to the "Unimplemented" list in
+  `src/apprt/gtk/class/application.zig`. Shared core files that the Windows
+  app uses, such as `src/input/Binding.zig` and
+  `src/datastruct/split_tree.zig`, can take small additions.
+
 Each entry names the code and what users can come to depend on, because a
 binding action or config value in someone's config is what makes a feature
 costly to retire.
@@ -754,6 +858,12 @@ costly to retire.
   Code: `mergeTabs` in `src/apprt/win32/Window.zig`, selection and buttons in
   `src/apprt/win32/TabOverview.zig`.
   Users depend on: the overview buttons only. No action or config option.
+- **`swap_split`.** Swaps the focused pane with a neighbor and keeps the layout.
+  Code: `src/input/Binding.zig`, `src/input/command.zig`, `swap` in
+  `src/datastruct/split_tree.zig`, `swapSplit` in
+  `src/apprt/win32/Window.zig`.
+  Users depend on: the binding action name and its directions, and the
+  **Swap Split** command palette entries.
 - **`reset_mouse_reporting`.** Clears mouse tracking that an application left
   behind, keeping the screen and scrollback.
   Code: `src/input/Binding.zig`, `src/input/command.zig`, `src/Surface.zig`.

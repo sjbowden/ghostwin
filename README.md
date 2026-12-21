@@ -95,9 +95,10 @@ updates GhostWin without closing open sessions; they keep the old version
 until you close them.
 
 **Portable ZIP:** download `ghostwin-x64-<version>.zip`, extract it to any
-folder and run `ghostwin.exe`. Keep `ghostwin.exe`, `conpty.dll`,
-`OpenConsole.exe` and the `share\` folder together. GhostWin loads its console
-host, color themes and shell integration from beside the executable.
+folder and run `ghostwin.exe`. Keep `ghostwin.exe`, `ghostwin.com`,
+`conpty.dll`, `OpenConsole.exe` and the `share\` folder together. GhostWin
+loads its console host, color themes and shell integration from beside the
+executable.
 
 The files are not code-signed yet, so Windows may show a SmartScreen warning
 the first time. To continue, choose "More info", then "Run anyway". To check
@@ -127,10 +128,11 @@ Code signing and winget and Scoop listings are
 
 ### Code signing policy
 
-Releases are not signed yet. GhostWin is applying to the
-[SignPath Foundation](https://signpath.org/) for code signing of stable
-releases. The [code signing policy](https://ghostwin.dev/code-signing/) says
-what will be signed and who approves it.
+Releases are not signed yet. The
+[SignPath Foundation](https://signpath.org/) has accepted GhostWin for code
+signing of stable releases, and signing is being set up. The
+[code signing policy](https://ghostwin.dev/code-signing/) says what will be
+signed and who approves it.
 
 GhostWin has no telemetry and collects no data about you. The
 [privacy policy](https://ghostwin.dev/privacy/) lists when it uses the network.
@@ -196,6 +198,7 @@ GhostWin has no telemetry and collects no data about you. The
 - Toggle split zoom, equalize all splits
 - Independent split tree per tab
 - Drag a pane by its grip to another pane, tab or window
+- Swap a pane with its neighbor from the keyboard (`swap_split`, GhostWin only)
 
 **Security**
 - Paste protection: unsafe/multi-line pastes prompt before reaching the
@@ -302,6 +305,11 @@ PowerShell prompt injection, and hidden-window visibility. See the
   other text styles are not reported
 - The installer and the portable ZIP are not code-signed; signing and winget and
   Scoop listings are planned
+- Command-line actions such as `ghostwin +list-themes` and `ghostwin +version`
+  run through `ghostwin.com`, a console launcher beside `ghostwin.exe`, because
+  PowerShell and cmd do not wait for a GUI program. Type `ghostwin` without
+  `.exe`: with `ghostwin.exe +list-themes` the prompt returns while the action
+  still runs, and both read the keyboard
 - Terminal-supplied HTTP(S)/mailto links open directly; custom protocols require
   confirmation. Paths and `file:` links open a folder in Explorer, or a text
   or image file in its usual application. Markdown, PDF, CSV and Office files
@@ -374,6 +382,7 @@ share the merge direction equally, and splits inside each tab keep their sizes.
 | Focus pane in a direction | `Ctrl+Alt+Arrow` |
 | Focus next pane | `Win+Ctrl+]` |
 | Focus previous pane | `Win+Ctrl+[` |
+| Swap pane with a neighbor (GhostWin only) | Configurable (`swap_split:left`, `right`, `up`, `down`, `previous` or `next`) |
 | Toggle split zoom | `Ctrl+Shift+Enter` |
 | Resize split | `Win+Ctrl+Shift+Arrow`, or mouse drag on divider |
 | Equalize splits | Configurable (`equalize_splits`) |
@@ -521,7 +530,8 @@ The zsh prompt disables mouse tracking left behind by crashed programs or SSH
 disconnects. Running applications can still enable mouse support normally.
 For immediate recovery, open the command palette with `Ctrl+Shift+P` and select
 **Reset Mouse Reporting**, or bind the `reset_mouse_reporting` action. This
-preserves terminal contents and history.
+preserves terminal contents and history. The action is GhostWin only: upstream
+Ghostty does not have it.
 
 ### Windows transparency
 

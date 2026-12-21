@@ -107,7 +107,8 @@ mouse reporting turned on, so clicks print escape codes instead of selecting
 text. The zsh integration clears this at every prompt. In any shell, open
 the command palette with [[Ctrl+Shift+P]] and choose **Reset Mouse
 Reporting**, or bind the `reset_mouse_reporting` action. Terminal contents
-and history are kept.
+and history are kept. The action is {{name}} only: upstream Ghostty does not
+have it.
 
 ## What programs see
 

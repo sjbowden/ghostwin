@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration `installer`.
+
+  The Sign job of .github/workflows/windows-release.yml hands over the
+  installer that it built around the signed programs, as a workflow
+  artifact, which GitHub delivers as a ZIP.
+
+  No product name or version is required here. Inno Setup pads both with
+  spaces in the installer's version resource, and SignPath compares them
+  exactly. The Sign job checks both before it hands the installer over.
+
+  The signature takes no description: SignPath writes its own for an
+  open-source organization and refuses a configuration that sets one.
+
+  SignPath holds the configuration that is in force. This file is the copy
+  under review: change it here first, then in the SignPath project.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="ghostwin-x64-*-setup.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

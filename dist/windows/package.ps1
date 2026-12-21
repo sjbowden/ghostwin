@@ -68,8 +68,9 @@ function Invoke-Stage {
 
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
     New-Item -ItemType Directory -Path $stageDir | Out-Null
-    # Keep the matching console runtime pair beside the executable.
-    foreach ($name in 'ghostwin.exe', 'conpty.dll', 'OpenConsole.exe') {
+    # Keep the console launcher and the matching console runtime pair beside
+    # the executable.
+    foreach ($name in 'ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe') {
         Copy-Item -LiteralPath (Join-Path $build "bin\$name") -Destination $stageDir
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENSE') -Destination $stageDir

@@ -71,6 +71,10 @@ function Test-Generator {
     $scoop = [System.IO.File]::ReadAllText((Join-Path $root 'made\scoop\ghostwin.json')) | ConvertFrom-Json
     Assert-True ($scoop.version -ceq '9.8.7' -and $scoop.architecture.'64bit'.hash -ceq $hash) 'The Scoop manifest has other values'
     Assert-True ($scoop.architecture.'64bit'.url -ceq 'https://example.com/a.zip') 'The Scoop manifest has another address'
+    # Scoop makes its shim a GUI program when the target is one, and a shell
+    # does not wait for that. The launcher keeps the shim a console program.
+    Assert-True ($scoop.bin -ceq 'ghostwin.com') 'The ghostwin command of Scoop is not the console launcher'
+    Assert-True ($scoop.shortcuts[0][0] -ceq 'ghostwin.exe') 'The Start menu entry of Scoop is not the application'
 
     foreach ($change in @{ channel = 'tip' }, @{ schema = 2 }, @{ assets = @{ zip = $release.assets.zip } }) {
         $other = $release.Clone()

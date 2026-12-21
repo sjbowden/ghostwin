@@ -256,6 +256,10 @@ pub fn SplitTree(comptime V: type) type {
             /// based on the nearest surface in the given direction visually
             /// as the surfaces are laid out on a 2D grid.
             spatial: Spatial.Direction,
+
+            /// Same as `spatial`, but null instead of wrapping around if
+            /// there is no view in the given direction.
+            spatial_unwrapped: Spatial.Direction,
         };
 
         /// Goto a view from a certain point in the split tree. Returns null
@@ -283,6 +287,11 @@ pub fn SplitTree(comptime V: type) type {
                     var sp = try self.spatial(alloc);
                     defer sp.deinit(alloc);
                     break :spatial self.nearestWrapped(sp, from, d);
+                },
+                .spatial_unwrapped => |d| spatial: {
+                    var sp = try self.spatial(alloc);
+                    defer sp.deinit(alloc);
+                    break :spatial self.nearest(sp, from, d, sp.slots[from.idx()]);
                 },
             };
         }
@@ -768,6 +777,31 @@ pub fn SplitTree(comptime V: type) type {
                 reffed = i;
             }
             assert(reffed == nodes.len - 1);
+        }
+
+        /// Swap the views of two leaves, returning a new tree with the same
+        /// layout and ratios. Both handles MUST be leaves (asserted). A zoomed
+        /// view stays zoomed at its new position.
+        pub fn swap(
+            self: *const Self,
+            gpa: Allocator,
+            a: Node.Handle,
+            b: Node.Handle,
+        ) Allocator.Error!Self {
+            assert(self.nodes[a.idx()] == .leaf);
+            assert(self.nodes[b.idx()] == .leaf);
+
+            var result = try self.clone(gpa);
+
+            // The clone owns its nodes, see resizeInPlace for the constCast.
+            const nodes: []Node = @constCast(result.nodes);
+            std.mem.swap(Node, &nodes[a.idx()], &nodes[b.idx()]);
+
+            if (result.zoomed) |z| {
+                if (z == a) result.zoomed = b else if (z == b) result.zoomed = a;
+            }
+
+            return result;
         }
 
         /// Equalize this node and all its children, returning a new node with splits
@@ -2103,6 +2137,83 @@ test "SplitTree: spatial goto" {
             \\
         );
     }
+}
+
+/// Find a view by its label, because the test views are copied when referenced.
+fn testLocate(tree: *const TestTree, label: []const u8) ?TestTree.Node.Handle {
+    var it = tree.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.view.label, label)) return entry.handle;
+    }
+    return null;
+}
+
+test "SplitTree: swap" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var v1: TestTree.View = .{ .label = "A" };
+    var t1: TestTree = try .init(alloc, &v1);
+    defer t1.deinit();
+    var v2: TestTree.View = .{ .label = "B" };
+    var t2: TestTree = try .init(alloc, &v2);
+    defer t2.deinit();
+    var v3: TestTree.View = .{ .label = "C" };
+    var t3: TestTree = try .init(alloc, &v3);
+    defer t3.deinit();
+
+    // A | (B / C) with uneven ratios
+    var ab = try t1.split(alloc, .root, .right, 0.25, &t2);
+    defer ab.deinit();
+    var abc = try ab.split(alloc, testLocate(&ab, "B").?, .down, 0.75, &t3);
+    defer abc.deinit();
+    const a = testLocate(&abc, "A").?;
+    const b = testLocate(&abc, "B").?;
+    const c = testLocate(&abc, "C").?;
+
+    var swapped = try abc.swap(alloc, a, c);
+    defer swapped.deinit();
+    try testing.expectEqual(c, testLocate(&swapped, "A").?);
+    try testing.expectEqual(b, testLocate(&swapped, "B").?);
+    try testing.expectEqual(a, testLocate(&swapped, "C").?);
+    // The layout stays and the original tree is untouched.
+    for (abc.nodes, swapped.nodes) |before, after| switch (before) {
+        .split => |s| try testing.expectEqual(s, after.split),
+        .leaf => try testing.expect(after == .leaf),
+    };
+    try testing.expectEqual(a, testLocate(&abc, "A").?);
+    try testing.expectEqual(null, swapped.zoomed);
+
+    // Zoom follows its view, and is unaffected by a swap of other views.
+    abc.zoom(a);
+    var zoomed = try abc.swap(alloc, a, b);
+    defer zoomed.deinit();
+    try testing.expectEqual(testLocate(&zoomed, "A"), zoomed.zoomed);
+    var other = try abc.swap(alloc, b, c);
+    defer other.deinit();
+    try testing.expectEqual(testLocate(&other, "A"), other.zoomed);
+}
+
+test "SplitTree: unwrapped spatial goto" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var v1: TestTree.View = .{ .label = "A" };
+    var t1: TestTree = try .init(alloc, &v1);
+    defer t1.deinit();
+    var v2: TestTree.View = .{ .label = "B" };
+    var t2: TestTree = try .init(alloc, &v2);
+    defer t2.deinit();
+    var ab = try t1.split(alloc, .root, .right, 0.5, &t2);
+    defer ab.deinit();
+    const a = testLocate(&ab, "A").?;
+    const b = testLocate(&ab, "B").?;
+
+    try testing.expectEqual(b, (try ab.goto(alloc, a, .{ .spatial_unwrapped = .right })).?);
+    try testing.expectEqual(a, (try ab.goto(alloc, b, .{ .spatial_unwrapped = .left })).?);
+    try testing.expectEqual(null, try ab.goto(alloc, b, .{ .spatial_unwrapped = .right }));
+    try testing.expectEqual(null, try ab.goto(alloc, a, .{ .spatial_unwrapped = .left }));
+    try testing.expectEqual(null, try ab.goto(alloc, a, .{ .spatial_unwrapped = .down }));
 }
 
 test "SplitTree: resize" {

@@ -1836,6 +1836,11 @@ pub fn performAction(
             return true;
         },
 
+        .swap_split => return switch (target) {
+            .app => false,
+            .surface => |core_surface| core_surface.rt_surface.parent_window.swapSplit(value),
+        },
+
         .resize_split => {
             switch (target) {
                 .app => {},

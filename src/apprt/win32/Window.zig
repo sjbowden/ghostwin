@@ -1914,6 +1914,49 @@ test "undo returns a pane that moved within its tab" {
     try testing.expectEqual(Layout.vertical, window.tab_trees[0].nodes[0].split.layout);
 }
 
+test "swapping panes keeps the layout and the focus, and undo swaps them back" {
+    const testing = std.testing;
+    var t: UndoTest = undefined;
+    try t.init();
+    defer t.deinit();
+    const window = try t.newWindow();
+    const panes = try t.newTab(window, 7, 3);
+    window.layoutSplits();
+    const order = struct {
+        fn expect(win: *Window, expected: [3]*Surface) !void {
+            var rects: [3]w32.RECT = undefined;
+            for (expected, &rects) |pane, *rect|
+                try testing.expect(w32.GetWindowRect(pane.hwnd.?, rect) != 0);
+            try testing.expect(rects[0].left < rects[1].left);
+            try testing.expect(rects[1].left < rects[2].left);
+            try testing.expectEqual(@as(usize, 1), win.tab_count);
+        }
+    }.expect;
+    try order(window, panes);
+
+    // There is no pane before the first one, and none above or below.
+    window.tab_active_surface[0] = panes[0];
+    try testing.expect(!window.swapSplit(.previous));
+    try testing.expect(!window.swapSplit(.left));
+    try testing.expect(!window.swapSplit(.up));
+    try testing.expect(!window.swapSplit(.down));
+    try testing.expect(!t.app.undo.has(.undo));
+
+    try testing.expect(window.swapSplit(.next));
+    try order(window, .{ panes[1], panes[0], panes[2] });
+    try testing.expectEqual(panes[0], window.tab_active_surface[0]);
+    try testing.expect(window.swapSplit(.right));
+    try order(window, .{ panes[1], panes[2], panes[0] });
+    try testing.expect(!window.swapSplit(.next));
+    try testing.expect(!window.swapSplit(.right));
+
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try order(window, .{ panes[1], panes[0], panes[2] });
+    try testing.expect(t.app.applyUndo(.undo, 0));
+    try order(window, panes);
+    try testing.expectEqual(panes[0], window.tab_active_surface[0]);
+}
+
 test "undo returns a pane that moved to another window and reopens its tab" {
     const testing = std.testing;
     var t: UndoTest = undefined;
@@ -3024,6 +3067,33 @@ pub fn gotoSplit(self: *Window, goto_target: apprt.action.GotoSplit) void {
         },
         .split => {},
     }
+}
+
+/// Swap the active pane with the pane in the given direction. The layout and
+/// the focus stay. Returns false if there is no pane to swap with.
+pub fn swapSplit(self: *Window, direction: apprt.action.GotoSplit) bool {
+    if (self.tab_count == 0) return false;
+    const alloc = self.app.core_app.alloc;
+    const tab = self.active_tab;
+    const tree = &self.tab_trees[tab];
+    const active_surface = self.tab_active_surface[tab];
+    const handle = self.findHandle(tab, active_surface) orelse return false;
+
+    const other = (tree.goto(alloc, handle, switch (direction) {
+        .previous => .previous,
+        .next => .next,
+        .up => .{ .spatial_unwrapped = .up },
+        .down => .{ .spatial_unwrapped = .down },
+        .left => .{ .spatial_unwrapped = .left },
+        .right => .{ .spatial_unwrapped = .right },
+    }) catch return false) orelse return false;
+
+    const new_tree = tree.swap(alloc, handle, other) catch return false;
+    const old_tree = tree.*;
+    tree.* = new_tree;
+    self.layoutSplits();
+    self.app.recordUndo(.{ .tree = .{ .tab_id = self.tab_labels[tab].id, .tree = old_tree, .focus = active_surface } });
+    return true;
 }
 
 /// Resize the nearest split in the given direction by the given pixel amount.

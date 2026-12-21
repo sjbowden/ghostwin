@@ -29,6 +29,9 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     // a global is because the C API needs to be able to access this state;
     // no other Zig code should EVER access the global state.
     global.init(.{ .main = minimal }) catch |err| {
+        // Every error here is about the command line, so its reader is at
+        // the console the command was typed in.
+        if (comptime builtin.os.tag == .windows) attachParentConsole();
         var buffer: [1024]u8 = undefined;
         var stderr_writer = std.Io.File.stderr().writer(
             std.Io.Threaded.global_single_threaded.io(),

@@ -527,6 +527,39 @@ fn actionCommands(action: Action.Key) []const Command {
             },
         },
 
+        .swap_split => comptime &.{
+            .{
+                .action = .{ .swap_split = .previous },
+                .title = i18n.N_("Swap Split: Previous"),
+                .description = i18n.N_("Swap places with the previous split, if any."),
+            },
+            .{
+                .action = .{ .swap_split = .next },
+                .title = i18n.N_("Swap Split: Next"),
+                .description = i18n.N_("Swap places with the next split, if any."),
+            },
+            .{
+                .action = .{ .swap_split = .left },
+                .title = i18n.N_("Swap Split: Left"),
+                .description = i18n.N_("Swap places with the split to the left, if it exists."),
+            },
+            .{
+                .action = .{ .swap_split = .right },
+                .title = i18n.N_("Swap Split: Right"),
+                .description = i18n.N_("Swap places with the split to the right, if it exists."),
+            },
+            .{
+                .action = .{ .swap_split = .up },
+                .title = i18n.N_("Swap Split: Up"),
+                .description = i18n.N_("Swap places with the split above, if it exists."),
+            },
+            .{
+                .action = .{ .swap_split = .down },
+                .title = i18n.N_("Swap Split: Down"),
+                .description = i18n.N_("Swap places with the split below, if it exists."),
+            },
+        },
+
         .goto_window => comptime &.{
             .{
                 .action = .{ .goto_window = .previous },

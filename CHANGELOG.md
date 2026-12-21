@@ -15,6 +15,30 @@ includes the underlying upstream commit when known.
   scripts, shortcuts, Windows links and junctions, and files on other machines
   stay blocked.
 
+### Command line
+
+- `ghostwin +list-themes` and the other `+` actions now work when you type them
+  in PowerShell or cmd. The shell did not wait for GhostWin: the prompt came
+  back at once, the output was printed over it, and the theme browser did not
+  get the keys. GhostWin now comes with `ghostwin.com`, a small console program
+  that the shell runs when you type `ghostwin`. It starts `ghostwin.exe` and,
+  for an action, waits until the action ends and returns its exit code. Type
+  the command without `.exe`; `ghostwin.exe +list-themes` behaves as before.
+  (#96)
+- The `ghostwin` command of a Scoop copy runs the launcher as well. Before,
+  an action printed nothing there.
+- An unknown action such as `ghostwin +bogus` prints its error in the console
+  it was typed in.
+- The installer registers GhostWin with Windows as an application, so the Run
+  dialog starts `ghostwin.exe` directly, also without the `PATH` entry.
+
+### Splits
+
+- Swap a pane with its neighbor from the keyboard (GhostWin only). Bind
+  `swap_split` with `left`, `right`, `up`, `down`, `previous` or `next`, or use
+  the command palette. The layout, the pane sizes and the focus stay, and undo
+  swaps the panes back.
+
 ## win-v1.4.2 — 2026-12-18
 
 ### Updates

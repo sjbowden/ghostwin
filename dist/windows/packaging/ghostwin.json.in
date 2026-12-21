@@ -12,7 +12,7 @@
     },
     "extract_dir": "ghostwin",
     "post_install": "Set-Content \"$dir\\package-manager\" 'scoop' -Encoding ASCII",
-    "bin": "ghostwin.exe",
+    "bin": "ghostwin.com",
     "shortcuts": [
         [
             "ghostwin.exe",

@@ -56,6 +56,7 @@ $desktopDir = Join-Path $testRoot 'Desktop'
 $shortcutPath = Join-Path $desktopDir 'GhostWin Dev.lnk'
 $formerShortcutPath = Join-Path $desktopDir 'Ghostty Dev.lnk'
 $exePath = Join-Path $buildDir 'bin\ghostwin.exe'
+$launcherPath = Join-Path $buildDir 'bin\ghostwin.com'
 $dllPath = Join-Path $buildDir 'bin\conpty.dll'
 $hostPath = Join-Path $buildDir 'bin\OpenConsole.exe'
 $licensePath = Join-Path $buildDir 'share\licenses\conpty\LICENSE.txt'
@@ -66,6 +67,7 @@ $shell = $null
 $heldExe = $null
 try {
     Write-Fixture $exePath 'dummy development executable one'
+    Write-Fixture $launcherPath 'dummy console launcher'
     Write-Fixture $dllPath 'dummy console library one'
     Write-Fixture $hostPath 'dummy matching console host'
     Write-Fixture $licensePath 'dummy console license'
@@ -98,6 +100,7 @@ try {
     }
     foreach ($relativePath in @(
         'ghostwin.exe',
+        'ghostwin.com',
         'conpty.dll',
         'OpenConsole.exe',
         'share\licenses\conpty\LICENSE.txt',
@@ -108,7 +111,7 @@ try {
         'share\ghostty\shell-integration\bash\ghostty.bash',
         'share\ghostty\shell-integration\zsh\.zshenv'
     )) {
-        $sourcePath = if ($relativePath -in @('ghostwin.exe', 'conpty.dll', 'OpenConsole.exe')) {
+        $sourcePath = if ($relativePath -in @('ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe')) {
             Join-Path $buildDir ('bin\' + $relativePath)
         } else { Join-Path $buildDir $relativePath }
         $deployedPath = Join-Path $firstBuild $relativePath
@@ -149,7 +152,7 @@ try {
     Assert-True (@(Get-ChildItem -LiteralPath (Join-Path $installRoot 'builds') -Directory).Count -eq 3) 'the three most recent builds remain by default'
     $newTarget = $backendTarget
 
-    foreach ($requiredFile in @($dllPath, $hostPath, $licensePath)) {
+    foreach ($requiredFile in @($launcherPath, $dllPath, $hostPath, $licensePath)) {
         $contents = [System.IO.File]::ReadAllText($requiredFile)
         Remove-Item -LiteralPath $requiredFile
         Assert-RejectedPayload ('missing ' + (Split-Path -Leaf $requiredFile))

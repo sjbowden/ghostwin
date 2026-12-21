@@ -1119,6 +1119,10 @@ pub const ExeEntrypoint = enum {
     webgen_config,
     webgen_actions,
     webgen_commands,
+
+    /// The console launcher of the native Windows application; see
+    /// src/apprt/win32/launcher.zig.
+    win32_launcher,
 };
 
 /// The release channel for the build.

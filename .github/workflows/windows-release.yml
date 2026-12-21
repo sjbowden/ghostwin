@@ -9,19 +9,27 @@
 # since a tag pushed with a workflow's token starts nothing by itself. That
 # run publishes the release unless it was asked for a draft.
 #
+# While the repository variable SIGNPATH_SIGN is `true`, the Sign job has
+# SignPath sign GhostWin's programs and the installer in between, and a
+# maintainer approves both requests there.
+#
 # The release policy is in DEVELOPMENT.md under "Releases".
 name: Windows Release
 
 on:
   push:
     tags: ["win-v*"]
-  # Run on a win-v tag, not on a branch.
+  # Run on a win-v tag, not on a branch, except for a signing test.
   workflow_dispatch:
     inputs:
       draft:
         description: Stop at a draft release instead of publishing it
         type: boolean
         default: true
+      signing-test:
+        description: Sign a build of this ref with SignPath's test certificate and publish nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +53,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      # A signing test runs on any ref and releases nothing.
       - name: Check tag and changelog
+        if: ${{ !inputs.signing-test }}
         shell: pwsh
         run: |
           . ./dist/windows/release-lib.ps1
@@ -77,9 +87,165 @@ jobs:
       id-token: write
       attestations: write
 
+  # Signs GhostWin's own programs, packs them again and signs the installer.
+  # conpty.dll and OpenConsole.exe stay as Microsoft built and signed them.
+  # Nothing is compiled a second time.
+  #
+  # Needs the variable SIGNPATH_ORGANIZATION_ID, the secret
+  # SIGNPATH_API_TOKEN (the token of the SignPath user that submits the
+  # requests) and SignPath's GitHub App on this repository. The artifact
+  # configurations are in dist/windows/signing/.
+  sign:
+    name: Sign
+    needs: ci
+    if: ${{ vars.SIGNPATH_SIGN == 'true' || inputs.signing-test }}
+    runs-on: windows-latest
+    # Each of the two requests waits for a person.
+    timeout-minutes: 270
+    permissions:
+      contents: read
+      # SignPath reads the run and fetches the files to sign from it.
+      actions: read
+    env:
+      # A test signature comes from a certificate that no machine trusts.
+      SIGNING_MODE: ${{ inputs.signing-test && 'test' || 'release' }}
+      SIGNING_POLICY: ${{ inputs.signing-test && 'test-signing' || 'release-signing' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Download staged files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-staged
+          path: ${{ runner.temp }}/package-work/ghostwin
+
+      # SignPath takes a program by a name that ends in .exe, so the console
+      # launcher travels as ghostwin-launcher.exe.
+      - name: Collect the programs
+        id: programs
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP\package-work\ghostwin"
+          New-Item -ItemType Directory unsigned | Out-Null
+          Copy-Item -LiteralPath "$stage\ghostwin.exe" -Destination unsigned\ghostwin.exe
+          Copy-Item -LiteralPath "$stage\ghostwin.com" -Destination unsigned\ghostwin-launcher.exe
+          # SignPath refuses a program whose version resource says otherwise.
+          $product = (Get-Item -LiteralPath "$stage\ghostwin.exe").VersionInfo.ProductVersion
+          "product-version=$product" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') {
+            $version = $env:GITHUB_REF_NAME.Substring('win-v'.Length)
+            "ASSET_VERSION=$version" >> $env:GITHUB_ENV
+            "EXPECTED_VERSION=$version" >> $env:GITHUB_ENV
+          } else {
+            "ASSET_VERSION=dev" >> $env:GITHUB_ENV
+            "EXPECTED_VERSION=" >> $env:GITHUB_ENV
+          }
+
+      - name: Upload the programs
+        id: upload-programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-programs
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Sign the programs
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ghostwin' }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: executables
+          github-artifact-id: ${{ steps.upload-programs.outputs.artifact-id }}
+          parameters: |
+            productVersion: "${{ steps.programs.outputs.product-version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+
+      - name: Check and stage the signed programs
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP\package-work\ghostwin"
+          Copy-Item -LiteralPath signed\ghostwin.exe -Destination "$stage\ghostwin.exe" -Force
+          Copy-Item -LiteralPath signed\ghostwin-launcher.exe -Destination "$stage\ghostwin.com" -Force
+          .\dist\windows\verify-signature.ps1 -Path "$stage\ghostwin.exe", "$stage\ghostwin.com" -Mode $env:SIGNING_MODE
+
+      # Compiles with the Inno Setup of the runner image, as CI does.
+      - name: Pack
+        shell: pwsh
+        run: |
+          $version = .\dist\windows\package.ps1 -Stage pack -WorkDir "$env:RUNNER_TEMP\package-work" -OutDir package `
+            -AssetVersion $env:ASSET_VERSION -ExpectedVersion $env:EXPECTED_VERSION `
+            -RequireInstaller | Select-Object -Last 1
+          New-Item -ItemType Directory unsigned-installer | Out-Null
+          Move-Item -Path package\*-setup.exe -Destination unsigned-installer
+          # SignPath cannot hold the installer to a product name and version:
+          # Inno Setup pads both with spaces. So they are checked here.
+          $info = (Get-Item unsigned-installer\*-setup.exe).VersionInfo
+          if ("$($info.ProductName)".Trim() -cne 'GhostWin' -or "$($info.ProductVersion)".Trim() -cne $version) {
+            throw "The installer says it is '$($info.ProductName)' $($info.ProductVersion), not GhostWin $version."
+          }
+
+      - name: Upload the installer
+        id: upload-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-installer
+          path: unsigned-installer/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Sign the installer
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ghostwin' }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.upload-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-installer
+
+      # The manifest and the checksums are taken from the final files. The
+      # programs are checked once more where users get them: in the ZIP.
+      - name: Check the signed files and write the manifest
+        shell: pwsh
+        run: |
+          Move-Item -Path signed-installer\*-setup.exe -Destination package
+          $setup = (Get-Item package\*-setup.exe).FullName
+          Expand-Archive -Path (Get-Item package\*.zip).FullName -DestinationPath unpacked
+          .\dist\windows\verify-signature.ps1 -Mode $env:SIGNING_MODE `
+            -Path $setup, unpacked\ghostwin\ghostwin.exe, unpacked\ghostwin\ghostwin.com
+          .\dist\windows\package.ps1 -Stage manifest -WorkDir "$env:RUNNER_TEMP\package-work" -OutDir package `
+            -AssetVersion $env:ASSET_VERSION -ExpectedVersion $env:EXPECTED_VERSION `
+            -Commit $env:GITHUB_SHA -Repository $env:GITHUB_REPOSITORY | Out-Null
+          Get-Content package\update.json
+
+      # CI ran the unsigned installer. These are the files that ship.
+      - name: Install and remove the signed installer
+        shell: pwsh
+        run: .\test\win32\test_packaged_installer.ps1 -PackageDir package
+
+      - name: Upload signed package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package-signed
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     name: Release
-    needs: ci
+    needs: [ci, sign]
+    # `sign` is skipped while signing is off. A signing test publishes
+    # nothing: its files are in the windows-package-signed artifact.
+    if: ${{ !cancelled() && !inputs.signing-test && needs.ci.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -100,7 +266,7 @@ jobs:
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-package
+          name: ${{ needs.sign.result == 'success' && 'windows-package-signed' || 'windows-package' }}
           path: package
 
       - name: Check package

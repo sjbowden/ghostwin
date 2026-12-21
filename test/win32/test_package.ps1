@@ -22,7 +22,7 @@ $testRoot = Join-Path $env:TEMP ('ghostty-package-test-' + [guid]::NewGuid().ToS
 try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
     $files = @(
-        'bin\ghostwin.exe', 'bin\conpty.dll', 'bin\OpenConsole.exe',
+        'bin\ghostwin.exe', 'bin\ghostwin.com', 'bin\conpty.dll', 'bin\OpenConsole.exe',
         'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt',
         'share\ghostty\shell-integration\powershell\ghostty-shell-integration.ps1',
         'share\ghostty\shell-integration\powershell\ghostty-ssh.ps1',
@@ -63,6 +63,18 @@ try {
     catch { $rejected = $_ -match 'does not match expected version' }
     if (-not $rejected) { throw 'Mismatched executable version was not rejected.' }
 
+    # A shell waits for the launcher only because it is a console program.
+    $launcher = Join-Path $testRoot 'bin\ghostwin.com'
+    $saved = Join-Path $testRoot 'saved-file'
+    Move-Item -LiteralPath $launcher -Destination $saved
+    try {
+        [System.IO.File]::WriteAllText($launcher, 'not a program')
+        $rejected = $false
+        try { & $verify -BuildDir $testRoot | Out-Null }
+        catch { $rejected = $_ -match 'ghostwin\.com is not a console-subsystem program' }
+        if (-not $rejected) { throw 'A launcher that is not a console program was not rejected.' }
+    } finally { Move-Item -LiteralPath $saved -Destination $launcher -Force }
+
     $script = Join-Path $testRoot 'share\ghostty\shell-integration\zsh\.zshenv'
     New-Item -ItemType Directory -Path (Split-Path -Parent $script) -Force | Out-Null
     [System.IO.File]::WriteAllText($script, "true`r`n")
@@ -102,7 +114,7 @@ try {
         # Some extractors treat a backslash as part of a file name.
         if ($entry.Contains('\') -or -not $entry.StartsWith('ghostwin/')) { throw "Bad ZIP entry name: $entry" }
     }
-    foreach ($expected in 'ghostwin.exe', 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'README.txt',
+    foreach ($expected in 'ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe', 'LICENSE', 'README.txt',
         'share/terminfo/ghostty.terminfo', 'share/licenses/conpty/LICENSE.txt',
         'share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1') {
         if ($entries -cnotcontains "ghostwin/$expected") { throw "ZIP is missing $expected" }

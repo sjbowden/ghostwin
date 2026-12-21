@@ -1,8 +1,9 @@
 # Windows Distribution — Design
 
-**Status:** Design approved. Phase 1 is done, phase 2 has an implementation
-plan (`docs/superpowers/plans/2026-12-16-windows-installer.md`), and phases 3
-to 5 have none yet.
+**Status:** Design approved. Phases 1, 2 and 4 are done and phase 5 is
+prepared. Phase 3: SignPath Foundation accepted the project on 2026-12-21 and
+the release workflow has the signing steps, switched off until the
+certificate is issued; the updater's publisher check is still to do.
 **Date:** 2026-12-14
 **Author:** Shiwei Song
 
@@ -441,6 +442,14 @@ is free and signs from GitHub Actions. Its terms, read on 2026-12-14, mean:
 - The build must run on GitHub-hosted runners and hand over the unsigned
   files as workflow artifacts. Phase 1 already works that way.
 
+(Added on 2026-12-21, when the steps were written.) The console launcher
+`ghostwin.com`, which did not exist when this was designed, is signed in the
+same request as `ghostwin.exe`. The service lists no `.com` among the
+program names it takes, so the launcher is handed over as
+`ghostwin-launcher.exe` and renamed afterwards. A signing test, started by
+hand on any ref, uses the service's test certificate, needs no approval and
+publishes nothing.
+
 Applying is a maintainer action and starts with phase 1. The signing steps
 sit behind a repository variable. While it is off, releases are unsigned
 and everything else works, so phases 1, 2 and 4 can ship before a
@@ -655,6 +664,8 @@ so it runs on hosted runners.
 - **The generated uninstaller.** Inno Setup signs its uninstaller only when
   signing runs during compilation, which a remote service may not allow.
   The phase 3 plan checks this; an unsigned uninstaller is acceptable.
+  (2026-12-21: the service signs finished files only, so the uninstaller
+  stays unsigned.)
 - **A broken tip build.** Tip users get it within the hour. The fix is the
   next commit on `main`; a tip build is never withdrawn by hand. The
   promotion policy keeps it away from stable.

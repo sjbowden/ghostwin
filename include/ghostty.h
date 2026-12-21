@@ -1041,6 +1041,7 @@ typedef enum {
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
   GHOSTTY_ACTION_SET_WINDOW_THEME,
+  GHOSTTY_ACTION_SWAP_SPLIT,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1086,6 +1087,7 @@ typedef union {
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
   ghostty_action_window_theme_e set_window_theme;
+  ghostty_action_goto_split_e swap_split;
 } ghostty_action_u;
 
 typedef struct {

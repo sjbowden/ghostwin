@@ -102,7 +102,7 @@ windows_path() {
 echo "Building GhostWin (optimize=$OPTIMIZE)..."
 bash "$SCRIPT_DIR/build.sh" "${BUILD_ARGS[@]}"
 
-for resource in bin/ghostwin.exe bin/conpty.dll bin/OpenConsole.exe share/terminfo/ghostty.terminfo share/licenses/conpty/LICENSE.txt share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1; do
+for resource in bin/ghostwin.exe bin/ghostwin.com bin/conpty.dll bin/OpenConsole.exe share/terminfo/ghostty.terminfo share/licenses/conpty/LICENSE.txt share/ghostty/shell-integration/powershell/ghostty-shell-integration.ps1; do
     if [ ! -f "zig-out/$resource" ]; then
         echo "ERROR: Incomplete Windows build — zig-out/$resource not found" >&2
         exit 1

@@ -10,6 +10,10 @@ exe: *std.Build.Step.Compile,
 /// The install step for the executable.
 install_step: *std.Build.Step.InstallArtifact,
 
+/// The install step for the console launcher of the native Windows
+/// application, `ghostwin.com`. Null for every other build.
+launcher_install_step: ?*std.Build.Step.InstallArtifact,
+
 /// The file name of the executable, without an extension. The native
 /// Windows application is distributed as GhostWin, so its executable is
 /// `ghostwin.exe`. Every other build keeps upstream's name.
@@ -78,13 +82,48 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     return .{
         .exe = exe,
         .install_step = install_step,
+        .launcher_install_step = if (cfg.app_runtime == .win32) try initLauncher(b, cfg) else null,
     };
+}
+
+/// The console launcher. The executable above is a GUI-subsystem program in
+/// a release build, and a shell does not wait for one, so a CLI action typed
+/// at a prompt would share the console with the shell. A shell runs
+/// `ghostwin.com` for the bare name and waits for it; see
+/// `src/apprt/win32/launcher.zig`.
+fn initLauncher(b: *std.Build, cfg: *const Config) !*std.Build.Step.InstallArtifact {
+    const launcher = b.addExecutable(.{
+        .name = b.fmt("{s}-launcher", .{exeName(cfg)}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = cfg.target,
+            .optimize = cfg.optimize,
+            .strip = cfg.strip,
+            .unwind_tables = .async,
+        }),
+        .use_llvm = true,
+    });
+    launcher.subsystem = .console;
+
+    var launcher_cfg = cfg.*;
+    launcher_cfg.exe_entrypoint = .win32_launcher;
+    const options = b.addOptions();
+    try launcher_cfg.addOptions(options);
+    launcher.root_module.addOptions("build_options", options);
+
+    // It starts the executable that shares its name. No debug symbols are
+    // installed for it: it has a few dozen lines of its own.
+    return b.addInstallArtifact(launcher, .{
+        .dest_sub_path = b.fmt("{s}.com", .{exeName(cfg)}),
+        .pdb_dir = .disabled,
+    });
 }
 
 /// Add the ghostty exe to the install target.
 pub fn install(self: *const Ghostty) void {
     const b = self.install_step.step.owner;
     b.getInstallStep().dependOn(&self.install_step.step);
+    if (self.launcher_install_step) |step| b.getInstallStep().dependOn(&step.step);
 
     const target = self.exe.root_module.resolved_target.?;
     if (target.result.os.tag == .windows) {

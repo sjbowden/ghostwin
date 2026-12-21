@@ -9,11 +9,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $BuildDir = (Get-Item -LiteralPath $BuildDir).FullName
 $binaryDir = if ($Portable) { $BuildDir } else { Join-Path $BuildDir 'bin' }
-$binaries = @('ghostwin.exe', 'conpty.dll', 'OpenConsole.exe')
+$binaries = @('ghostwin.exe', 'ghostwin.com', 'conpty.dll', 'OpenConsole.exe')
 foreach ($name in $binaries) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaryDir $name) -PathType Leaf)) {
         throw "Incomplete Windows payload: missing $name"
     }
+}
+# ghostwin.com is what a shell runs for `ghostwin +action`. A shell waits
+# only for a console-subsystem program: IMAGE_OPTIONAL_HEADER.Subsystem 3.
+$launcher = [System.IO.File]::ReadAllBytes((Join-Path $binaryDir 'ghostwin.com'))
+$header = if ($launcher.Length -ge 0x40 -and $launcher[0] -eq 0x4D -and $launcher[1] -eq 0x5A) {
+    [BitConverter]::ToInt32($launcher, 0x3C)
+} else { -1 }
+if ($header -lt 0 -or $header + 94 -gt $launcher.Length -or [BitConverter]::ToUInt16($launcher, $header + 92) -ne 3) {
+    throw 'Invalid Windows payload: ghostwin.com is not a console-subsystem program'
 }
 $required = @(
     'share\terminfo\ghostty.terminfo', 'share\licenses\conpty\LICENSE.txt',

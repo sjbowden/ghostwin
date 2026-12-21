@@ -6,7 +6,15 @@ QUICK START
   1. Run ghostwin.exe
   2. Config file: %LOCALAPPDATA%\ghostty\config.ghostty
      (the legacy filename "config" is also supported)
-  Keep conpty.dll and OpenConsole.exe beside ghostwin.exe.
+  Keep ghostwin.com, conpty.dll and OpenConsole.exe beside ghostwin.exe.
+
+COMMAND LINE
+  In PowerShell or cmd, type the command without ".exe":
+    ghostwin +list-themes
+    ghostwin +version
+  That runs ghostwin.com, a console program that starts ghostwin.exe and
+  makes the shell wait for the command. A shell does not wait for
+  ghostwin.exe itself.
 
 KEYBOARD SHORTCUTS
   Ctrl+Shift+T        New tab

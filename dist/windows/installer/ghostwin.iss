@@ -2,11 +2,13 @@
 ;
 ; Installed layout:
 ;   ghostwin.exe       the stable path for shortcuts, PATH and taskbar pins
+;   ghostwin.com       the console launcher a shell runs for `ghostwin +action`
 ;   app-<version>\     conpty.dll, OpenConsole.exe, share\ and LICENSE
 ;
 ; Windows cannot overwrite a running executable but can rename it. Setup
 ; writes the new app-<version>\ first, renames the old ghostwin.exe aside and
-; then writes the new one, so an update never closes a terminal session.
+; then writes the new one, so an update never closes a terminal session. The
+; launcher is replaced the same way: a CLI action may be running through it.
 ;
 ; build-installer.ps1 passes the required defines: AppVersion (full),
 ; NumericVersion (X.Y.Z.0), SourceDir (the staged portable files) and IconFile.
@@ -36,6 +38,9 @@
 #endif
 #ifndef ClassesKey
   #define ClassesKey "Software\Classes"
+#endif
+#ifndef AppPathsKey
+  #define AppPathsKey "Software\Microsoft\Windows\CurrentVersion\App Paths\ghostwin.exe"
 #endif
 
 [Setup]
@@ -81,6 +86,7 @@ Source: "{#SourceDir}\conpty.dll"; DestDir: "{app}\app-{#AppVersion}"; Flags: re
 Source: "{#SourceDir}\OpenConsole.exe"; DestDir: "{app}\app-{#AppVersion}"; Flags: replacesameversion uninsneveruninstall
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}\app-{#AppVersion}"; Flags: ignoreversion uninsneveruninstall
 Source: "{#SourceDir}\share\*"; DestDir: "{app}\app-{#AppVersion}\share"; Flags: ignoreversion recursesubdirs uninsneveruninstall
+Source: "{#SourceDir}\ghostwin.com"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldLauncher
 ; The test leaves the executable out as "Skip this file" does, either because
 ; the old one could not be renamed, or after it was.
 #ifndef TestSkipExecutable
@@ -102,6 +108,7 @@ Filename: "{app}\ghostwin.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Star
 [Code]
 var
   MovedTo: String;
+  MovedLauncherTo: String;
   Installed: Boolean;
   CreatedVersionDir: Boolean;
   HadDesktopIcon: Boolean;
@@ -137,16 +144,39 @@ begin
     Log('Could not rename the old executable');
 end;
 
-{ Deletes renamed executables. Windows refuses to delete one that is running,
-  so False means an older GhostWin is still open. }
-function DeleteOldExecutables: Boolean;
+{ The launcher is replaced like the executable. It runs for as long as the
+  CLI action it started. }
+procedure MoveOldLauncher;
+var
+  Current, Target: String;
+  N: Integer;
+begin
+  Current := ExpandConstant('{app}\ghostwin.com');
+  if not FileExists(Current) then
+    exit;
+  N := 0;
+  repeat
+    N := N + 1;
+    Target := ExpandConstant('{app}\ghostwin-') + IntToStr(N) + '.old.com';
+  until not FileExists(Target);
+  if RenameFile(Current, Target) then begin
+    MovedLauncherTo := Target;
+    Log('Moved the old launcher to ' + Target);
+  end else
+    { Setup then tries to replace the file itself and reports the failure. }
+    Log('Could not rename the old launcher');
+end;
+
+{ Deletes the renamed files that match Pattern. Windows refuses to delete one
+  that is running. }
+function DeleteOldFiles(const Pattern: String): Boolean;
 var
   Find: TFindRec;
   Dir: String;
 begin
   Result := True;
   Dir := ExpandConstant('{app}\');
-  if FindFirst(Dir + 'ghostwin-*.old.exe', Find) then
+  if FindFirst(Dir + Pattern, Find) then
     try
       repeat
         if not DeleteFile(Dir + Find.Name) then begin
@@ -157,6 +187,16 @@ begin
     finally
       FindClose(Find);
     end;
+end;
+
+{ Deletes renamed executables and launchers. False means an older GhostWin,
+  or a CLI action of one, is still running. }
+function DeleteOldExecutables: Boolean;
+var
+  Launchers: Boolean;
+begin
+  Launchers := DeleteOldFiles('ghostwin-*.old.com');
+  Result := DeleteOldFiles('ghostwin-*.old.exe') and Launchers;
 end;
 
 { /DIR can name a directory with other things in it. }
@@ -250,6 +290,18 @@ begin
   UpdateFolderMenu('Drive', Add);
 end;
 
+{ The Run dialog looks here before PATH. On PATH it finds ghostwin.com first,
+  a console program, and Windows shows a console window for it before the
+  launcher has started GhostWin. }
+procedure UpdateAppPath(const Add: Boolean);
+begin
+  if not Add then
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, '{#AppPathsKey}')
+  else if not RegWriteStringValue(HKEY_CURRENT_USER, '{#AppPathsKey}', '',
+      ExpandConstant('{app}\ghostwin.exe')) then
+    Log('Could not write the application path');
+end;
+
 procedure CreateShortcut(const Path: String);
 begin
   try
@@ -341,6 +393,31 @@ begin
     Log('Could not put the old executable back');
 end;
 
+{ Puts the old launcher back beside the old executable. Without one to put
+  back, a new launcher stays: it starts whichever executable is beside it. }
+procedure RestoreOldLauncher;
+var
+  Current: String;
+  Attempt: Integer;
+begin
+  Current := ExpandConstant('{app}\ghostwin.com');
+  for Attempt := 1 to 10 do begin
+    if MovedLauncherTo = '' then
+      break;
+    if Attempt > 1 then
+      Sleep(200);
+    if FileExists(MovedLauncherTo) then begin
+      DeleteFile(Current);
+      if RenameFile(MovedLauncherTo, Current) then begin
+        Log('Put the old launcher back');
+        MovedLauncherTo := '';
+      end;
+    end;
+  end;
+  if MovedLauncherTo <> '' then
+    Log('Could not put the old launcher back');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
@@ -353,6 +430,7 @@ begin
   if not HasNewExecutable then begin
     Log('The new executable was not installed; keeping the old version');
     RestoreOldExecutable;
+    RestoreOldLauncher;
     RestoreOldRegistration;
     SuppressibleMsgBox('GhostWin was not updated because ghostwin.exe could not be replaced. Run Setup again.',
       mbError, MB_OK, IDOK);
@@ -361,6 +439,7 @@ begin
   Installed := True;
   UpdatePath(WizardIsTaskSelected('addtopath'));
   UpdateFolderMenus(WizardIsTaskSelected('contextmenu'));
+  UpdateAppPath(True);
   CreateShortcut(StartMenuShortcut);
   if WizardIsTaskSelected('desktopicon') then
     CreateShortcut(DesktopShortcut)
@@ -384,6 +463,7 @@ procedure DeinitializeSetup;
 begin
   if Installed then
     exit;
+  RestoreOldLauncher;
   if RestoreOldExecutable and CreatedVersionDir then
     DelTree(ExpandConstant('{app}\app-{#AppVersion}'), True, True, True);
 end;
@@ -414,24 +494,33 @@ begin
   DeleteFile(Path);
 end;
 
-function CanUninstall: Boolean;
+function AnyRunning(const Pattern: String): Boolean;
 var
   Find: TFindRec;
   Dir: String;
 begin
-  Result := not CheckForMutexes('GhostWinSetup-{#AppGuid}');
+  Result := False;
   Dir := ExpandConstant('{app}\');
-  if FindFirst(Dir + 'ghostwin*.exe', Find) then
+  if FindFirst(Dir + Pattern, Find) then
     try
       repeat
         if IsRunning(Dir + Find.Name) then begin
           Log('Running: ' + Find.Name);
-          Result := False;
+          Result := True;
         end;
       until not FindNext(Find);
     finally
       FindClose(Find);
     end;
+end;
+
+function CanUninstall: Boolean;
+var
+  Executables, Launchers: Boolean;
+begin
+  Executables := AnyRunning('ghostwin*.exe');
+  Launchers := AnyRunning('ghostwin*.com');
+  Result := not (CheckForMutexes('GhostWinSetup-{#AppGuid}') or Executables or Launchers);
   if not Result then
     SuppressibleMsgBox('GhostWin or its installer is running. Close all GhostWin windows, then uninstall it again.',
       mbError, MB_OK, IDOK);
@@ -451,6 +540,7 @@ begin
     exit;
   UpdatePath(False);
   UpdateFolderMenus(False);
+  UpdateAppPath(False);
   RemoveShortcut(StartMenuShortcut);
   if GetPreviousData('DesktopShortcut', '') = 'yes' then
     RemoveShortcut(DesktopShortcut);

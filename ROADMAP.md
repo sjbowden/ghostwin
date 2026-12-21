@@ -10,8 +10,9 @@ The remaining work comes first. None of it has a release date. The
 
 ## Distribution
 
-Status: phases 1, 2 and 4 are done. Phase 5 is prepared, and phase 3 waits for
-the signing service.
+Status: phases 1, 2 and 4 are done. Phase 5 is prepared. For phase 3 the
+signing service accepted the project on 2026-12-21, and the release workflow
+has the signing steps; they stay off until the certificate is issued.
 
 The [distribution design](docs/superpowers/specs/2026-12-14-windows-distribution-design.md)
 describes each phase. The updater and the package-manager listings need the
@@ -25,9 +26,10 @@ installer. Signing needs only phase 1.
   running session, and uninstalling keeps the user's configuration. Tip builds
   and stable releases since 1.4.2 have it. See
   [Installer](DEVELOPMENT.md#installer).
-- [ ] **Phase 3: code signing.** Sign the executable and the installer of
-  stable releases. Tip builds stay unsigned. The signing service has to accept
-  the project first.
+- [ ] **Phase 3: code signing.** Sign the executable, the console launcher
+  and the installer of stable releases. Tip builds stay unsigned. The
+  SignPath Foundation accepted the project; the first signed release follows
+  its review of the setup. See [Code signing](DEVELOPMENT.md#code-signing).
 - [x] **Phase 4: updater.** Follow the stable or tip channel, and download,
   verify and install an update for an installed copy. Checking and notifying
   stays the default. Tip builds and stable releases since 1.4.2 have it.
